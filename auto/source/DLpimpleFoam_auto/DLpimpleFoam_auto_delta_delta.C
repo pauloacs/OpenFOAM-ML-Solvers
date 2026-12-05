@@ -995,7 +995,8 @@ int main(int argc, char *argv[])
     #include "smDiagnosticsHelpers.H"
 
     pimpleControl& persistentPimple = pimple;
-    if (smOracleCompatibleIntegration)
+    const bool resetPimpleEachStep = smOracleCompatibleIntegration || pisoAutoMode;
+    if (resetPimpleEachStep)
     {
         persistentPimple.checkOut();
     }
@@ -1007,13 +1008,13 @@ int main(int argc, char *argv[])
         #include "readTimeControls.H"
 
         autoPtr<pimpleControl> stepPimple;
-        if (smOracleCompatibleIntegration)
+        if (resetPimpleEachStep)
         {
             stepPimple.reset(new pimpleControl(mesh));
             clearSMStageResiduals<vector>(mesh);
             clearSMStageResiduals<scalar>(mesh);
         }
-        pimpleControl& pimple = smOracleCompatibleIntegration ? stepPimple() : persistentPimple;
+        pimpleControl& pimple = resetPimpleEachStep ? stepPimple() : persistentPimple;
         const auto stepWallStart = std::chrono::steady_clock::now();
         scalar stepUEqnWall = 0.0;
         scalar stepPEqnWall = 0.0;

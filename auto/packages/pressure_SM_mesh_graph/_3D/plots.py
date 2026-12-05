@@ -14,7 +14,7 @@ def _figure(rows, columns):
 
 def plot_target_z_slice(centres, fields, directory, name, z_slice=None,
                         velocity_target_name='dU', grid_resolution=400, mesh_bounds=None,
-                        predictions=None, obstacle_points=None):
+                        predictions=None, obstacle_points=None, slice_axis='z'):
     from scipy.spatial import cKDTree
 
     centres = np.asarray(centres, dtype=float)
@@ -29,22 +29,29 @@ def plot_target_z_slice(centres, fields, directory, name, z_slice=None,
     if ('dU' in fields) != ('velocity_target' in fields):
         raise ValueError('dU and velocity_target must either both be provided or both be omitted.')
 
+    if slice_axis not in ('y', 'z'):
+        raise ValueError("slice_axis must be 'y' or 'z'.")
+    normal_axis = 'xyz'.index(slice_axis)
+    plane_axes = [axis for axis in range(3) if axis != normal_axis]
     if z_slice is None:
-        z_slice = .5 * (centres[:, 2].min() + centres[:, 2].max())
-    z_value = float(z_slice)
-    if not np.isfinite(z_value):
-        raise ValueError('z_slice must be finite.')
+        z_slice = .5 * (centres[:, normal_axis].min() + centres[:, normal_axis].max())
+    slice_value = float(z_slice)
+    if not np.isfinite(slice_value):
+        raise ValueError('Slice coordinate must be finite.')
     field_names = required + (('dU', 'velocity_target') if has_velocity else ())
     bounds = np.asarray(mesh_bounds, dtype=float).reshape(2, 3) if mesh_bounds is not None else np.array(
         [centres.min(axis=0), centres.max(axis=0)])
-    x_min, y_min = bounds[0, :2]
-    x_max, y_max = bounds[1, :2]
+    x_min, y_min = bounds[0, plane_axes]
+    x_max, y_max = bounds[1, plane_axes]
     x_count = grid_resolution
     y_count = max(16, int(round(grid_resolution * (y_max - y_min) / max(x_max - x_min, 1e-12))))
     x_axis = np.linspace(x_min, x_max, x_count)
     y_axis = np.linspace(y_min, y_max, y_count)
     grid_x, grid_y = np.meshgrid(x_axis, y_axis)
-    queries = np.column_stack((grid_x.ravel(), grid_y.ravel(), np.full(grid_x.size, z_value)))
+    queries = np.empty((grid_x.size, 3))
+    queries[:, plane_axes[0]] = grid_x.ravel()
+    queries[:, plane_axes[1]] = grid_y.ravel()
+    queries[:, normal_axis] = slice_value
     distances, neighbours = cKDTree(centres).query(queries, k=min(8, len(centres)))
     weights = 1. / np.maximum(distances, 1e-12) ** 2
     weights /= weights.sum(axis=1, keepdims=True)
@@ -55,9 +62,9 @@ def plot_target_z_slice(centres, fields, directory, name, z_slice=None,
         from scipy.sparse.csgraph import connected_components
         from matplotlib.path import Path as PolygonPath
         boundary = np.asarray(obstacle_points, dtype=float)
-        obstacle_height = float(np.ptp(boundary[:, 2]))
-        boundary = boundary[np.abs(boundary[:, 2] - z_value) <= max(.05 * obstacle_height, 1e-8)]
-        boundary = np.unique(boundary[:, :2], axis=0)
+        obstacle_height = float(np.ptp(boundary[:, normal_axis]))
+        boundary = boundary[np.abs(boundary[:, normal_axis] - slice_value) <= max(.05 * obstacle_height, 1e-8)]
+        boundary = np.unique(boundary[:, plane_axes], axis=0)
         if len(boundary) >= 3:
             tree = cKDTree(boundary)
             spacing = tree.query(boundary, k=2)[0][:, 1]
@@ -71,7 +78,7 @@ def plot_target_z_slice(centres, fields, directory, name, z_slice=None,
                 rank_tolerance = 64 * np.finfo(float).eps * max(1., float(np.max(np.abs(polygon))))
                 if len(polygon) >= 3 and np.linalg.matrix_rank(centred_polygon, tol=rank_tolerance) == 2:
                     hull = ConvexHull(centred_polygon)
-                    solid_mask |= PolygonPath(polygon[hull.vertices]).contains_points(queries[:, :2]).reshape(grid_x.shape)
+                    solid_mask |= PolygonPath(polygon[hull.vertices]).contains_points(queries[:, plane_axes]).reshape(grid_x.shape)
 
     def interpolate(values):
         values = np.asarray(values, dtype=float)
@@ -105,16 +112,19 @@ def plot_target_z_slice(centres, fields, directory, name, z_slice=None,
                 image = axis.imshow(values, origin='lower', extent=(x_min, x_max, y_min, y_max),
                                     aspect='equal', interpolation='nearest', cmap='viridis' if vector else 'RdBu_r',
                                     vmin=0. if vector else -upper, vmax=upper)
-                axis.set(title=f'{label}: {title}', xlabel='x (m)', ylabel='y (m)')
+                axis.set(title=f'{label}: {title}', xlabel=f'{"xyz"[plane_axes[0]]} (m)',
+                         ylabel=f'{"xyz"[plane_axes[1]]} (m)')
                 figure.colorbar(image, ax=axis, label='m/s' if vector else 'm^2/s^2')
-        figure.suptitle(f'{name} | z={z_value:g} m | native mesh before CFD reconstruction')
+        figure.suptitle(f'{name} | {slice_axis}={slice_value:g} m | native mesh before CFD reconstruction')
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-        image_path = directory / f'{name}_prediction_z.png'
-        arrays_path = directory / f'{name}_prediction_z.npz'
+        image_path = directory / f'{name}_prediction_{slice_axis}.png'
+        arrays_path = directory / f'{name}_prediction_{slice_axis}.npz'
         figure.savefig(image_path, dpi=140)
-        np.savez_compressed(arrays_path, x=x_axis, y=y_axis, z_slice=z_value,
-                            velocity_target_name=velocity_target_name, solid_mask=solid_mask, **grids,
+        coordinates = {'xyz'[plane_axes[0]]: x_axis, 'xyz'[plane_axes[1]]: y_axis,
+                       f'{slice_axis}_slice': slice_value}
+        np.savez_compressed(arrays_path, **coordinates, velocity_target_name=velocity_target_name,
+                            solid_mask=solid_mask, **grids,
                             **{f'prediction_{field}': values for field, values in prediction_grids.items()})
         return image_path, arrays_path
     figure, axes = _figure(2 if has_velocity else 1, 2)
@@ -127,7 +137,7 @@ def plot_target_z_slice(centres, fields, directory, name, z_slice=None,
         image = axis.imshow(np.ma.masked_invalid(grids[field]), origin='lower', extent=(x_min, x_max, y_min, y_max),
                             aspect='equal', interpolation='nearest', cmap='RdBu_r',
                             vmin=-pressure_limit, vmax=pressure_limit)
-        axis.set(title=title, xlabel='x (m)', ylabel='y (m)')
+        axis.set(title=title, xlabel=f'{"xyz"[plane_axes[0]]} (m)', ylabel=f'{"xyz"[plane_axes[1]]} (m)')
         figure.colorbar(image, ax=axis, label=unit, shrink=.85)
     if has_velocity:
         dU_limit = max(float(np.nanpercentile(np.linalg.norm(grids['dU'], axis=-1), 99.5)), 1e-12)
@@ -140,19 +150,21 @@ def plot_target_z_slice(centres, fields, directory, name, z_slice=None,
             image = axis.imshow(np.ma.masked_invalid(magnitude), origin='lower', extent=(x_min, x_max, y_min, y_max),
                                 aspect='equal', interpolation='nearest', cmap='viridis', vmin=0., vmax=limit)
             stride = max(1, grid_resolution // 24)
-            u = np.ma.masked_invalid(vector[::stride, ::stride, 0])
-            v = np.ma.masked_invalid(vector[::stride, ::stride, 1])
+            u = np.ma.masked_invalid(vector[::stride, ::stride, plane_axes[0]])
+            v = np.ma.masked_invalid(vector[::stride, ::stride, plane_axes[1]])
             axis.quiver(grid_x[::stride, ::stride], grid_y[::stride, ::stride], u, v,
                         color='black', alpha=.65, angles='xy', scale_units='xy', scale=None, width=.002)
-            axis.set(title=title + ' with in-plane components', xlabel='x (m)', ylabel='y (m)')
+            axis.set(title=title + ' with in-plane components', xlabel=f'{"xyz"[plane_axes[0]]} (m)',
+                     ylabel=f'{"xyz"[plane_axes[1]]} (m)')
             figure.colorbar(image, ax=axis, label='m/s', shrink=.85)
-    figure.suptitle(f'{name} | target slice z={z_value:.6g} m | interpolated cell-centre fields')
+    figure.suptitle(f'{name} | target slice {slice_axis}={slice_value:.6g} m | interpolated cell-centre fields')
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    image_path = directory / f'{name}_targets_z.png'
-    arrays_path = directory / f'{name}_targets_z.npz'
+    image_path = directory / f'{name}_targets_{slice_axis}.png'
+    arrays_path = directory / f'{name}_targets_{slice_axis}.npz'
     figure.savefig(image_path, dpi=140)
-    arrays = dict(x=x_axis, y=y_axis, z_slice=z_value, solid_mask=solid_mask, dp=grids['dp'], ddp=grids['ddp'])
+    arrays = {'xyz'[plane_axes[0]]: x_axis, 'xyz'[plane_axes[1]]: y_axis,
+              f'{slice_axis}_slice': slice_value, 'solid_mask': solid_mask, 'dp': grids['dp'], 'ddp': grids['ddp']}
     if has_velocity:
         arrays.update(dU=grids['dU'], velocity_target=grids['velocity_target'],
                       velocity_target_name=np.asarray(velocity_target_name))
@@ -506,7 +518,7 @@ def obstacle_distance_pressure_metrics(sample, pressure_error, baseline_error, d
 
 
 def plot_obstacle_pressure_error_map(centres, pressure_error, obstacle_points, directory, name,
-                                     max_points=30000):
+                                     max_points=30000, slice_axis=2):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     centres = np.asarray(centres, dtype=float)
@@ -514,29 +526,34 @@ def plot_obstacle_pressure_error_map(centres, pressure_error, obstacle_points, d
     obstacle_points = np.asarray(obstacle_points, dtype=float).reshape(-1, 3)
     if centres.shape != (len(error), 3) or not np.isfinite(centres).all() or not np.isfinite(error).all():
         raise ValueError('Obstacle pressure-error map requires finite native-cell data.')
-    z_levels = np.unique(centres[:, 2])
+    if slice_axis not in (1, 2):
+        raise ValueError('slice_axis must be 1 (y) or 2 (z).')
+    plane_axes = [axis for axis in range(3) if axis != slice_axis]
+    z_levels = np.unique(centres[:, slice_axis])
     z_middle = .5 * (z_levels[0] + z_levels[-1])
     z_value = z_levels[np.argmin(np.abs(z_levels - z_middle))]
     tolerance = max(1e-12, .05 * float(np.median(np.diff(z_levels)))) if len(z_levels) > 1 else 1e-12
-    selected = np.flatnonzero(np.abs(centres[:, 2] - z_value) <= tolerance)
+    if slice_axis == 1:
+        tolerance = max(tolerance, .03 * np.ptp(centres[:, slice_axis]))
+    selected = np.flatnonzero(np.abs(centres[:, slice_axis] - z_value) <= tolerance)
     if len(selected) > max_points:
         selected = np.random.default_rng(42).choice(selected, max_points, replace=False)
-    obstacle_slice = obstacle_points[np.abs(obstacle_points[:, 2] - z_value) <= tolerance]
+    obstacle_slice = obstacle_points[np.abs(obstacle_points[:, slice_axis] - z_value) <= tolerance]
     limit = max(float(np.percentile(np.abs(error[selected]), 99.5)), 1e-12)
     figure, axes = _figure(1, 2)
     for axis, values, title, cmap, vmin, vmax in (
         (axes[0, 0], error[selected], 'Signed pressure error', 'RdBu_r', -limit, limit),
         (axes[0, 1], np.abs(error[selected]), 'Absolute pressure error', 'magma', 0., limit),
     ):
-        image = axis.scatter(centres[selected, 0], centres[selected, 1], c=values, s=4,
+        image = axis.scatter(centres[selected, plane_axes[0]], centres[selected, plane_axes[1]], c=values, s=4,
                              cmap=cmap, vmin=vmin, vmax=vmax, linewidths=0, rasterized=True)
         if len(obstacle_slice):
-            axis.scatter(obstacle_slice[:, 0], obstacle_slice[:, 1], s=7, c='cyan',
+            axis.scatter(obstacle_slice[:, plane_axes[0]], obstacle_slice[:, plane_axes[1]], s=7, c='cyan',
                          edgecolors='black', linewidths=.25, label='Obstacle boundary')
             axis.legend(loc='best', fontsize=7)
-        axis.set(title=title, xlabel='x', ylabel='y', aspect='equal')
+        axis.set(title=title, xlabel='xyz'[plane_axes[0]], ylabel='xyz'[plane_axes[1]], aspect='equal')
         figure.colorbar(image, ax=axis, shrink=.8, label='Pressure error')
-    figure.suptitle(f'{name} | native-cell pressure error near z={z_value:.5g}; obstacle overlaid')
+    figure.suptitle(f'{name} | native-cell pressure error near {"xyz"[slice_axis]}={z_value:.5g}; obstacle overlaid')
     figure.savefig(directory / f'{name}_obstacle_pressure_error.png', dpi=130)
 
 
@@ -581,31 +598,33 @@ def plot_obstacle_distance_pressure_summary(records, directory):
     figure.savefig(directory / 'obstacle_pressure_error_by_distance.png', dpi=140)
 
 
-def plot_shifter_components(centres, outputs, gradient, target_scale, pressure_scale, directory, name):
+def plot_shifter_components(centres, outputs, gradient, target_scale, pressure_scale, directory, name, slice_axis=2):
     outputs = np.asarray(outputs)
     shifted = -np.sum(outputs[:, :3] * np.asarray(gradient), axis=1) * pressure_scale
     source = outputs[:, 3] * target_scale * pressure_scale
     fields = [outputs[:, 0], outputs[:, 1], outputs[:, 2], shifted, source, shifted + source]
     titles = ['Shift x (model units)', 'Shift y (model units)', 'Shift z (model units)',
               'Gradient-shift contribution', 'Source contribution', 'Combined (before mean removal)']
-    middle = .5 * (centres[:, 2].min() + centres[:, 2].max())
-    selected = np.argsort(np.abs(centres[:, 2] - middle))[:min(10000, len(centres))]
+    plane_axes = [axis for axis in range(3) if axis != slice_axis]
+    middle = .5 * (centres[:, slice_axis].min() + centres[:, slice_axis].max())
+    selected = np.argsort(np.abs(centres[:, slice_axis] - middle))[:min(10000, len(centres))]
     figure, axes = _figure(2, 3)
     for axis, field, title in zip(axes.ravel(), fields, titles):
         limit = max(float(np.max(np.abs(field[selected]))), 1e-12)
-        image = axis.scatter(centres[selected, 0], centres[selected, 1], c=field[selected], s=3,
+        image = axis.scatter(centres[selected, plane_axes[0]], centres[selected, plane_axes[1]], c=field[selected], s=3,
                              cmap='RdBu_r', vmin=-limit, vmax=limit, linewidths=0)
-        axis.set(title=title, xlabel='x', ylabel='y', aspect='equal')
+        axis.set(title=title, xlabel='xyz'[plane_axes[0]], ylabel='xyz'[plane_axes[1]], aspect='equal')
         figure.colorbar(image, ax=axis, shrink=.75)
-    figure.suptitle(f'{name} | shifter decomposition, z near {middle:.5g} | pressure contributions in physical units')
+    figure.suptitle(f'{name} | shifter decomposition, {"xyz"[slice_axis]} near {middle:.5g} | pressure contributions in physical units')
     figure.savefig(Path(directory) / f'{name}_shifter.png', dpi=120)
 
 
 def plot_velocity_comparison(centres, prediction, truth, directory, name, previous=None,
                             residual_prediction=None, residual_truth=None, volumes=None,
-                            start_velocity=None, mesh_label='whole coarse graph'):
+                            start_velocity=None, mesh_label='whole coarse graph', slice_axis=2):
     centres = np.asarray(centres)
-    selected = np.argsort(np.abs(centres[:, 2] - np.median(centres[:, 2])))[:min(10000, len(centres))]
+    plane_axes = [axis for axis in range(3) if axis != slice_axis]
+    selected = np.argsort(np.abs(centres[:, slice_axis] - np.median(centres[:, slice_axis])))[:min(10000, len(centres))]
     prediction = np.asarray(prediction)
     truth = np.asarray(truth)
     error = prediction - truth
@@ -666,14 +685,15 @@ def plot_velocity_comparison(centres, prediction, truth, directory, name, previo
         error_limit = max(float(np.percentile(np.abs(error[selected, component]), 99.)), 1e-12)
         for column, (title, field) in enumerate(fields):
             axis = axes[component, column]
-            image = axis.scatter(centres[selected, 0], centres[selected, 1], c=field[selected, component],
+            image = axis.scatter(centres[selected, plane_axes[0]], centres[selected, plane_axes[1]], c=field[selected, component],
                                  s=3, cmap='RdBu_r',
                                  vmin=-(error_limit if title == 'SM - CFD' else field_limit),
                                  vmax=error_limit if title == 'SM - CFD' else field_limit,
                                  linewidths=0)
-            axis.set(title=f'{title}: {"xyz"[component]}', xlabel='x', ylabel='y', aspect='equal')
+            axis.set(title=f'{title}: {"xyz"[component]}', xlabel='xyz'[plane_axes[0]],
+                     ylabel='xyz'[plane_axes[1]], aspect='equal')
             figure.colorbar(image, ax=axis, shrink=.75)
-    figure.suptitle(f'{name} | total timestep velocity increment, physical velocity units; central z slice')
+    figure.suptitle(f'{name} | total timestep velocity increment, physical velocity units; central {"xyz"[slice_axis]} slice')
     figure.savefig(Path(directory) / f'{name}_velocity.png', dpi=120)
     if start_velocity is not None:
         start_velocity = np.asarray(start_velocity)
@@ -705,11 +725,12 @@ def plot_velocity_comparison(centres, prediction, truth, directory, name, previo
             for column, (title, field) in enumerate(residual_fields):
                 axis = axes[component, column]
                 limit = error_limit if title == 'SM - CFD ddU' else field_limit
-                image = axis.scatter(centres[selected, 0], centres[selected, 1], c=field[selected, component],
+                image = axis.scatter(centres[selected, plane_axes[0]], centres[selected, plane_axes[1]], c=field[selected, component],
                                      s=3, cmap='RdBu_r', vmin=-limit, vmax=limit, linewidths=0)
-                axis.set(title=f'{title}: {"xyz"[component]}', xlabel='x', ylabel='y', aspect='equal')
+                axis.set(title=f'{title}: {"xyz"[component]}', xlabel='xyz'[plane_axes[0]],
+                         ylabel='xyz'[plane_axes[1]], aspect='equal')
                 figure.colorbar(image, ax=axis, shrink=.75)
-        figure.suptitle(f'{name} | residual velocity increment ddU, physical velocity units; central z slice')
+        figure.suptitle(f'{name} | residual velocity increment ddU, physical velocity units; central {"xyz"[slice_axis]} slice')
         figure.savefig(Path(directory) / f'{name}_velocity_residual.png', dpi=120)
         plot_statistics(residual_truth, residual_prediction,
                 [('zero ddU', np.zeros_like(residual_truth))],

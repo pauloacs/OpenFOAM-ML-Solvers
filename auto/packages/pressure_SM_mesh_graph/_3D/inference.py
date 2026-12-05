@@ -51,13 +51,15 @@ def init_func(array, z_top_boundary, z_bot_boundary, y_top_boundary, y_bot_bound
             or metadata.get('velocity_var_to_predict', 'dU') != config.get('velocity_var_to_predict', 'dU')
             or metadata.get('predict_dU_output', False) != config.get('predict_dU_output', False)
             or metadata.get('velocity_output_mode', 'direct') != config.get('velocity_output_mode', 'direct')
+            or metadata.get('pressure_head', 'shifter') != config.get('graph_pressure_head', 'shifter')
             or component_head_mismatch):
         raise ValueError('Graph model mesh/configuration mismatch; retrain with this exact mesh and feature set.')
     from .graph_model import MeshGraphShifter
     from .pressure_gauge import prepare_pressure_gauge
     model = MeshGraphShifter(graph, metadata['channels'], metadata['width'], metadata['steps'],
                              predict_velocity=config.get('predict_dU_output', False),
-                             velocity_output_mode=config.get('velocity_output_mode', 'direct'))
+                             velocity_output_mode=config.get('velocity_output_mode', 'direct'),
+                             pressure_head=metadata.get('pressure_head', 'shifter'))
     model.load_weights(str(data_dir / 'graph_weights.h5'))
     with np.load(data_dir / 'graph_stats.npz') as stats:
         mean, std, target_scale = stats['mean'], stats['std'], float(stats['target_scale'])

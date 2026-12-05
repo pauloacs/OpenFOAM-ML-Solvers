@@ -238,6 +238,8 @@ int main(int argc, char *argv[])
     }
     const scalar oracleGraphBaselineWeightFactor =
         oracleDict.lookupOrDefault<scalar>("graphBaselineWeightFactor", 1.0);
+    const bool oracleForecastCausalPressureBoundaries =
+        oracleDict.lookupOrDefault<bool>("forecastCausalPressureBoundaries", false);
     const scalar oracleGraphVelocityPreviousIncrementWeightFactor =
         oracleDict.lookupOrDefault<scalar>
         (
@@ -262,6 +264,8 @@ int main(int argc, char *argv[])
         oracleDict.lookupOrDefault<vector>("gridRes", vector(0.05, 0.05, 0.05));
     const scalar oracleOutputWeightFactor =
         oracleDict.lookupOrDefault<scalar>("outputWeightFactor", 1.0);
+    const scalar oracleVelocityOutputWeightFactor =
+        oracleDict.lookupOrDefault<scalar>("velocityOutputWeightFactor", oracleOutputWeightFactor);
     if
     (
         oracleGraphVelocityMode != "dU"
@@ -278,6 +282,12 @@ int main(int argc, char *argv[])
     {
         FatalErrorInFunction
             << "graphVelocityPreviousCorrectionWeightFactor must be finite."
+            << exit(FatalError);
+    }
+    if (!std::isfinite(oracleVelocityOutputWeightFactor))
+    {
+        FatalErrorInFunction
+            << "velocityOutputWeightFactor must be finite."
             << exit(FatalError);
     }
     if
@@ -498,12 +508,43 @@ int main(int argc, char *argv[])
             << "non-negative." << exit(FatalError);
     }
 
+    const bool forecastPressurePredictor =
+        oracleIntegrationMode == "forecastPressurePredictor";
+    const bool forecastPressureHbyA =
+        oracleIntegrationMode == "forecastPressureHbyA";
+    const bool forecastPressureOnlyMode =
+        forecastPressurePredictor || forecastPressureHbyA;
+
+    if
+    (
+        oracleForecastCausalPressureBoundaries
+     && (!forecastPressurePredictor || !oracleUseGraphCoarsening
+         || oracleGraphPressureMode != "ddpResidual")
+    )
+    {
+        FatalErrorInFunction
+            << "forecastCausalPressureBoundaries requires "
+            << "forecastPressurePredictor and graph ddpResidual pressure."
+            << exit(FatalError);
+    }
+
+    if (forecastPressureOnlyMode && (!oraclePisoMode || oracleUseVelocityIncrement))
+    {
+        FatalErrorInFunction
+            << oracleIntegrationMode << " requires oraclePisoMode true and "
+            << "useVelocityIncrement false." << exit(FatalError);
+    }
+
     if
     (
         oraclePisoMode
      &&
         (
-            oracleIntegrationMode != "pressureForceThenReconstruct"
+                (
+                     oracleIntegrationMode != "pressureForceThenReconstruct"
+                 && oracleIntegrationMode != "directPressureForceCorrection"
+             && !forecastPressureOnlyMode
+                )
          || oracleStateReconstructionCorrectors != 0
          || mesh.solutionDict().subDict("PIMPLE").lookupOrDefault<label>
             (
@@ -513,7 +554,9 @@ int main(int argc, char *argv[])
     )
     {
         FatalErrorInFunction
-            << "oraclePisoMode requires pressureForceThenReconstruct, "
+            << "oraclePisoMode requires pressureForceThenReconstruct or "
+            << "directPressureForceCorrection, forecastPressurePredictor, or "
+            << "forecastPressureHbyA, with "
             << "stateReconstructionCorrectors 0, and nOuterCorrectors 1."
             << exit(FatalError);
     }
@@ -585,6 +628,7 @@ int main(int argc, char *argv[])
      && oracleIntegrationMode != "rerunUEqnWithOraclePressure"
      && oracleIntegrationMode != "directPressureForceCorrection"
      && oracleIntegrationMode != "pressureForceThenReconstruct"
+    && !forecastPressureOnlyMode
     )
     {
         FatalErrorInFunction
@@ -592,7 +636,8 @@ int main(int argc, char *argv[])
             << oracleIntegrationMode << "'. Valid modes are "
             << "frozenPressureEquation, rerunUEqnWithOraclePressure, and "
             << "directPressureForceCorrection, and "
-            << "pressureForceThenReconstruct." << exit(FatalError);
+            << "pressureForceThenReconstruct, forecastPressurePredictor, and "
+            << "forecastPressureHbyA." << exit(FatalError);
     }
     if
     (
@@ -641,6 +686,9 @@ int main(int argc, char *argv[])
         << oracleReconstructionWarmStartFactor
         << " gridRes=" << oracleGridRes
         << " outputWeightFactor=" << oracleOutputWeightFactor
+        << " forecastCausalPressureBoundaries="
+        << oracleForecastCausalPressureBoundaries
+        << " velocityOutputWeightFactor=" << oracleVelocityOutputWeightFactor
         << " stateReconstructionCorrectors="
         << oracleStateReconstructionCorrectors
         << " adaptiveStateReconstruction="
@@ -976,7 +1024,7 @@ int main(int argc, char *argv[])
                     oracleGridRes
                 );
             }
-            oracleVelocityIncrement *= oracleOutputWeightFactor;
+            oracleVelocityIncrement *= oracleVelocityOutputWeightFactor;
         }
 
         // Rewind to the start of this timestep for the oracle pass.
@@ -1018,6 +1066,15 @@ int main(int argc, char *argv[])
                     oraclePressureIncrement[celli] =
                         oracleGraphBaselineWeightFactor*dpPrevTime[celli]
                       + oracleOutputWeightFactor*projectedDdp[celli];
+                }
+                if (oracleForecastCausalPressureBoundaries)
+                {
+                    forAll(oraclePressureIncrement.boundaryField(), patchi)
+                    {
+                        oraclePressureIncrement.boundaryFieldRef()[patchi] =
+                            oracleGraphBaselineWeightFactor
+                           *dpPrevTime.boundaryField()[patchi];
+                    }
                 }
             }
             else
@@ -1118,7 +1175,16 @@ int main(int argc, char *argv[])
             bool oracleGuessInjected = false;
             pimpleControl pimple(mesh);
 
-            if (oracleIntegrationMode == "pressureForceThenReconstruct")
+            if
+            (
+                oracleIntegrationMode == "pressureForceThenReconstruct"
+             ||
+                (
+                    oraclePisoMode
+                                 && (oracleIntegrationMode == "directPressureForceCorrection"
+                                    || forecastPressureOnlyMode)
+                )
+            )
             {
                 if (!oraclePisoMode && !pimple.loop())
                 {
@@ -1136,7 +1202,16 @@ int main(int argc, char *argv[])
                 // In PIMPLE mode the predictor owns the first outer loop.
                 // In PISO mode it only gathers features before the correction
                 // loop, leaving all configured inner correctors available.
-                p = p_prevTime + dpPrevTime;
+                if (forecastPressurePredictor)
+                {
+                    p = pOracleGuess;
+                    Info<< "[ORACLE TWIN] using forecast pressure in the "
+                        << "PISO momentum predictor" << nl;
+                }
+                else
+                {
+                    p = p_prevTime + dpPrevTime;
+                }
                 U = UPre;
                 phi = phiPre;
                 const label firstPredictorUSolve =
@@ -1215,7 +1290,7 @@ int main(int argc, char *argv[])
                 {
                     oracleVelocityIncrement = oracleDUTruth;
                     transferVelocityResidual(oracleVelocityIncrement);
-                    oracleVelocityIncrement *= oracleOutputWeightFactor;
+                    oracleVelocityIncrement *= oracleVelocityOutputWeightFactor;
                 }
                 else if (oracleGraphVelocityMode == "ddU")
                 {
@@ -1236,7 +1311,7 @@ int main(int argc, char *argv[])
                     oracleVelocityIncrement =
                         oracleGraphVelocityPreviousIncrementWeightFactor
                        *oracleDUPrevTruth
-                      + oracleOutputWeightFactor*ddUTruth;
+                      + oracleVelocityOutputWeightFactor*ddUTruth;
                 }
                 else if (oracleGraphVelocityMode == "dUCorr")
                 {
@@ -1255,7 +1330,7 @@ int main(int argc, char *argv[])
                     );
                     transferVelocityResidual(dUCorrTruth);
                     oracleVelocityIncrement = oracleUStarTruth - UPre
-                        + oracleOutputWeightFactor*dUCorrTruth;
+                        + oracleVelocityOutputWeightFactor*dUCorrTruth;
                     oracleDUCorrPrevTruth = UPost - oracleUStarTruth;
                 }
                 else
@@ -1266,16 +1341,65 @@ int main(int argc, char *argv[])
                     oracleVelocityIncrement = oracleUStarTruth - UPre
                       + oracleGraphVelocityPreviousCorrectionWeightFactor
                        *oracleDUCorrPrevTruth
-                      + oracleOutputWeightFactor*oracleDDUCorrTruth;
+                      + oracleVelocityOutputWeightFactor*oracleDDUCorrTruth;
                     oracleDUCorrPrevTruth = UPost - oracleUStarTruth;
                 }
 
                 oracleDUPrevTruth = oracleDUTruth;
 
                 p = pOracleGuess;
-                if (oracleUseVelocityIncrement)
+                if (forecastPressureHbyA)
+                {
+                    const fvVectorMatrix& predictor = oraclePredictorUEqn();
+                    const volScalarField rAU(1.0/predictor.A());
+                    const volVectorField HbyA
+                    (
+                        constrainHbyA(rAU*predictor.H(), U, p)
+                    );
+                    U = HbyA - rAU*fvc::grad(p);
+                    Info<< "[ORACLE TWIN] applied one forecast-pressure HbyA "
+                        << "update before PISO pressure correctors" << nl;
+                }
+                else if (oracleUseVelocityIncrement)
                 {
                     U = UPre + oracleVelocityIncrement;
+                }
+                if (oracleUseVelocityIncrement || forecastPressureHbyA)
+                {
+                    U.correctBoundaryConditions();
+                    fvOptions.correct(U);
+                }
+                if (oracleUseVelocityIncrement || forecastPressureOnlyMode)
+                {
+                    phi = fvc::flux(U);
+                    MRF.makeRelative(phi);
+                    if (p.needReference())
+                    {
+                        fvc::makeRelative(phi, U);
+                        adjustPhi(phi, U, p);
+                        fvc::makeAbsolute(phi, U);
+                    }
+                }
+                else if
+                (
+                    oraclePisoMode
+                 && oracleIntegrationMode == "directPressureForceCorrection"
+                )
+                {
+                    const volScalarField predictorPressure
+                    (
+                        p_prevTime + dpPrevTime
+                    );
+                    const volScalarField pressureForceCorrection
+                    (
+                        pOracleGuess - predictorPressure
+                    );
+                    const volScalarField rAUcorr
+                    (
+                        1.0/oraclePredictorUEqn().A()
+                    );
+
+                    U -= rAUcorr*fvc::grad(pressureForceCorrection);
                     U.correctBoundaryConditions();
                     fvOptions.correct(U);
                     phi = fvc::flux(U);
@@ -1286,6 +1410,19 @@ int main(int argc, char *argv[])
                         adjustPhi(phi, U, p);
                         fvc::makeAbsolute(phi, U);
                     }
+
+                    Info<< "[ORACLE TWIN] direct pressure-force correction "
+                        << "applied before PISO pressure correctors; "
+                        << "deltaDpMax="
+                        << gMax
+                           (
+                               mag
+                               (
+                                   pressureForceCorrection
+                                   .internalField().field()
+                               )
+                           )
+                        << nl;
                 }
                 oracleGuessInjected = true;
                 Info<< "[ORACLE TWIN] predictor inputs captured; UStar "

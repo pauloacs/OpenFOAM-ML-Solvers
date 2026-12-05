@@ -43,10 +43,49 @@ autoPtr<incompressible::momentumTransportModel> turbulence
 #include "createMRF.H"
 #include "createFvOptions.H"
 
-// This diagnostic solver assumes a k-omega/k-epsilon style RAS model, whose
-// state fields (k, omega, nut) are registered in the mesh objectRegistry by
-// the time the turbulence model above is constructed. They are looked up
-// (not created) so the twin-pass checkpoint/restore below can rewind them.
+// RAS models register these state fields. Laminar transport does not, so load
+// inert copies for the oracle twin checkpoint/restore path when they are absent.
+autoPtr<volScalarField> laminarOracleK;
+autoPtr<volScalarField> laminarOracleOmega;
+autoPtr<volScalarField> laminarOracleNut;
+
+if (!mesh.foundObject<volScalarField>("k"))
+{
+    laminarOracleK.reset
+    (
+        new volScalarField
+        (
+            IOobject("k", runTime.timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE),
+            mesh,
+            dimensionedScalar("k", dimensionSet(0, 2, -2, 0, 0, 0, 0), 0)
+        )
+    );
+}
+if (!mesh.foundObject<volScalarField>("omega"))
+{
+    laminarOracleOmega.reset
+    (
+        new volScalarField
+        (
+            IOobject("omega", runTime.timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE),
+            mesh,
+            dimensionedScalar("omega", dimensionSet(0, 0, -1, 0, 0, 0, 0), 0)
+        )
+    );
+}
+if (!mesh.foundObject<volScalarField>("nut"))
+{
+    laminarOracleNut.reset
+    (
+        new volScalarField
+        (
+            IOobject("nut", runTime.timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE),
+            mesh,
+            dimensionedScalar("nut", dimensionSet(0, 2, -1, 0, 0, 0, 0), 0)
+        )
+    );
+}
+
 volScalarField& oracleTwinK =
     const_cast<volScalarField&>(mesh.lookupObject<volScalarField>("k"));
 volScalarField& oracleTwinOmega =

@@ -53,9 +53,17 @@ def coarse_volume_weights(coarse_volumes, power=1.0):
 
 
 def validate_config(config):
+    if config.get('graph_pressure_head', 'shifter') not in ('shifter', 'direct'):
+        raise ValueError("graph_pressure_head must be 'shifter' or 'direct'.")
     volume_power = float(config.get('graph_volume_weight_power', 1.0))
     if not np.isfinite(volume_power) or not 0 <= volume_power <= 1:
         raise ValueError('graph_volume_weight_power must be finite and in [0,1].')
+    obstacle_fraction = float(config.get('graph_coarse_obstacle_fraction', 0.))
+    obstacle_radius = float(config.get('graph_coarse_obstacle_radius', .05))
+    if not np.isfinite(obstacle_fraction) or not 0 <= obstacle_fraction <= 1:
+        raise ValueError('graph_coarse_obstacle_fraction must be finite and in [0,1].')
+    if not np.isfinite(obstacle_radius) or obstacle_radius <= 0:
+        raise ValueError('graph_coarse_obstacle_radius must be finite and positive.')
     graph_loss = config.get('graph_loss', 'coarse_mse')
     if graph_loss not in ('coarse_mse', 'native_obstacle_gradient', 'coarse_native_blend'):
         raise ValueError('graph_loss must be coarse_mse, native_obstacle_gradient, or coarse_native_blend.')
