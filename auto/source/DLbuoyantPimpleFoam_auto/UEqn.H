@@ -8,7 +8,7 @@ tmp<fvVectorMatrix> tUEqn
 (
     fvm::ddt(rho, U) + fvm::div(phi, U)
     + MRF.DDt(rho, U)
-    + turbulence->divDevTau(U)
+    + turbulence->divDevRhoReff(U)
     ==
     fvOptions(rho, U)
 );
@@ -20,7 +20,7 @@ fvOptions.constrain(UEqn);
 
 if (pimple.momentumPredictor())
 {
-    solve
+    const SolverPerformance<vector> uSolvePerformance = solve
     (
         UEqn
         ==
@@ -33,6 +33,7 @@ if (pimple.momentumPredictor())
         )
     );
 
+    smCurrentUResidual = cmptMax(uSolvePerformance.initialResidual());
     fvOptions.correct(U);
     K = 0.5*magSqr(U);
 }

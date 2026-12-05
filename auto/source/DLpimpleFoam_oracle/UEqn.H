@@ -12,7 +12,7 @@ tmp<fvVectorMatrix> tUEqn
         (
             fvm::ddt(U) + fvm::div(phi, U)
           + MRF.DDt(U)
-          + turbulence->divDevSigma(U)
+          + turbulence->divDevReff(U)
          ==
             fvOptions(U)
         )
@@ -28,8 +28,7 @@ if (!oracleTwinReusePredictorMatrix)
 
     if (pimple.momentumPredictor() && !oracleTwinSkipMomentumSolve)
     {
-        solve(UEqn == -fvc::grad(p));
+        oracleTwinResiduals<vector>().append(solve(UEqn == -fvc::grad(p)));
         fvOptions.correct(U);
     }
 }
-

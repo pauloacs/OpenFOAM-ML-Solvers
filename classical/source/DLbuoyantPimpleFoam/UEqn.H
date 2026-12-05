@@ -8,7 +8,7 @@ tmp<fvVectorMatrix> tUEqn
 (
     fvm::ddt(rho, U) + fvm::div(phi, U)
     + MRF.DDt(rho, U)
-    + turbulence->divDevTau(U)
+    + turbulence->divDevRhoReff(U)
     ==
     fvOptions(rho, U)
 );

@@ -1,6 +1,6 @@
     // Solve the Momentum equation
 
-    if (pimple.firstPimpleIter()){
+    if (pimple.firstIter()){
         U_prev = U;
     }
 
@@ -10,7 +10,7 @@
     (
         fvm::ddt(rho, U) + fvm::div(phi, U)
       + MRF.DDt(rho, U)
-      + turbulence->divDevTau(U)
+      + turbulence->divDevRhoReff(U)
      ==
         fvOptions(rho, U)
     );
@@ -39,7 +39,7 @@
         K = 0.5*magSqr(U);
     }
 
-    if (pimple.firstPimpleIter()){
+    if (pimple.firstIter()){
         U_non_cons = U;
         delta_U = U - U_prev;
     }

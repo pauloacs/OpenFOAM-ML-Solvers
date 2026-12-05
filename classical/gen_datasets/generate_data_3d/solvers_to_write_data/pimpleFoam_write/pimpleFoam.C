@@ -35,12 +35,13 @@ Description
 #include "fvCFD.H"
 #include "dynamicFvMesh.H"
 #include "singlePhaseTransportModel.H"
-#include "kinematicMomentumTransportModel.H"
+#include "turbulentTransportModel.H"
 #include "pimpleControl.H"
 #include "CorrectPhi.H"
 #include "fvOptions.H"
 #include "localEulerDdtScheme.H"
 #include "fvcSmooth.H"
+#include "../../../../../auto/source/compat/pimpleResidualControl.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -51,6 +52,13 @@ int main(int argc, char *argv[])
     #include "setRootCaseLists.H"
     #include "createTime.H"
     #include "createDynamicFvMesh.H"
+    if (mesh.solutionDict().found("PIMPLE"))
+    {
+        normalizePimpleResidualControl
+        (
+            const_cast<dictionary&>(mesh.solutionDict().subDict("PIMPLE"))
+        );
+    }
     #include "initContinuityErrs.H"
     #include "createDyMControls.H"
     #include "createFields.H"
@@ -68,7 +76,7 @@ int main(int argc, char *argv[])
 
     Info<< "\nStarting time loop\n" << endl;
 
-    while (pimple.run(runTime))
+    while (runTime.run())
     {
         #include "readDyMControls.H"
 
@@ -92,9 +100,9 @@ int main(int argc, char *argv[])
         // --- Pressure-velocity PIMPLE corrector loop
         while (pimple.loop())
         {
-            if (pimple.firstPimpleIter() || moveMeshOuterCorrectors)
+            if (pimple.firstIter() || moveMeshOuterCorrectors)
             {
-                mesh.update();
+                mesh.controlledUpdate();
 
                 if (mesh.changing())
                 {

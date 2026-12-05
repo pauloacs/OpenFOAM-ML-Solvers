@@ -6,7 +6,7 @@ tmp<fvVectorMatrix> tUEqn
 (
     fvm::ddt(U) + fvm::div(phi, U)
   + MRF.DDt(U)
-  + turbulence->divDevSigma(U)
+  + turbulence->divDevReff(U)
  ==
     fvOptions(U)
 );
@@ -41,8 +41,9 @@ if (smRefreshInjectedPressurePatches)
 
 if (pimple.momentumPredictor())
 {
-    solve(UEqn == -fvc::grad(p));
+    const SolverPerformance<vector> uSolvePerformance =
+        solve(UEqn == -fvc::grad(p));
+    smCurrentUResidual = cmptMax(uSolvePerformance.initialResidual());
 
     fvOptions.correct(U);
 }
-

@@ -2,6 +2,13 @@
 
 **Deep Learning-Enhanced CFD Solvers for Accelerated Fluid Flow Simulations**
 
+> **OpenFOAM versions:** this branch supports the modern OpenCFD/Keysight
+> OpenFOAM v2512 distribution. The Foundation OpenFOAM 8 version used in
+> previous years is preserved in the `legacy/openfoam8` branch.
+>
+> The v2512 port is being validated and is not yet a production release; see
+> [AUTO workflow notes](auto/README.md) for case and parallel limitations.
+
 ## 📋 Contents
 
 - [Introduction](#-introduction)
@@ -212,7 +219,7 @@ For the self-training isothermal solver, complete environment setup and then ski
 
 - **For Docker**: Docker installed ([Get Docker](https://docs.docker.com/get-docker/))
 - **For local install**: 
-  - OpenFOAM v8
+  - OpenCFD/Keysight OpenFOAM v2512
   - Conda or Miniconda
   - Python 3.11
 
@@ -222,24 +229,32 @@ For the self-training isothermal solver, complete environment setup and then ski
 
 ### Option 1: Docker (Recommended)
 
-**Easiest method with automated setup and guaranteed reproducibility.**
-
-#### Pull pre-built image:
-```bash
-docker pull pauloacs/dlpisofoam:latest
-```
+The Dockerfile uses the official precompiled OpenCFD v2512 image and builds
+the repository's solvers into it; startup does not rebuild or install them.
+The pre-existing `pauloacs/dlpisofoam:latest` image may still contain Foundation
+8 and must not be used as a v2512 image without verifying its published version.
+The v2512 image has passed the smoke test below; broader case and numerical
+validation remains in progress.
 
 #### Or build locally:
 ```bash
-docker build -t dlpisofoam .
+docker build -t dlpisofoam:v2512 .
 ```
+
+Check the installed solver commands, Python packages, two-rank OpenMPI setup,
+and compact AUTO graph-training tutorial with
+`bash tests/docker-smoke.sh dlpisofoam:v2512`.
 
 #### Run container:
 ```bash
-docker run -it -v $(pwd):/home/repo --rm pauloacs/dlpisofoam bash
+docker run --rm -it -v "$(pwd):/cases" -w /cases dlpisofoam:v2512 bash
 ```
 
-This mounts your current directory inside the container at `/home/repo`.
+This mounts your current directory at `/cases`, leaving the compiled solver
+sources and training scripts in `/home/repo` intact. The image provides
+OpenMPI's `mpirun` and an `mpi4py` built against the same MPI implementation.
+Passing a command instead of `bash` runs it directly in the configured
+environment.
 
 ---
 
@@ -251,6 +266,16 @@ conda env create -f env_311.yml
 conda activate python311_solver
 ```
 
+Install `mpi4py` against the same MPI implementation as the OpenFOAM build.
+For a system OpenMPI installation, for example:
+
+```bash
+CC=/usr/bin/mpicc.openmpi MPICC=/usr/bin/mpicc.openmpi \
+  MPILD=/usr/bin/mpicc.openmpi MPI4PY_BUILD_MPICC=/usr/bin/mpicc.openmpi \
+  MPI4PY_BUILD_MPILD=/usr/bin/mpicc.openmpi LDSHARED='/usr/bin/mpicc.openmpi -shared' \
+  python -m pip install --no-cache-dir --no-binary mpi4py mpi4py==4.1.1
+```
+
 #### Step 2: Install surrogate model packages
 ```bash
 python -m pip install -e .
@@ -258,7 +283,7 @@ python -m pip install -e .
 
 #### Step 3: Set up OpenFOAM environment
 ```bash
-source /opt/openfoam8/etc/bashrc  # Adjust path to your OpenFOAM installation
+source /usr/lib/openfoam/openfoam2512/etc/bashrc  # Adjust path to your installation
 source prep_env311.sh             # Set Python/NumPy paths in the current shell
 ```
 
@@ -393,7 +418,7 @@ From the repository root, after activating the Python environment and sourcing O
 
 ```bash
 source prep_env311.sh
-python -m pip install -e '.[mesh_graph]' mpi4py
+python -m pip install -e '.[mesh_graph]'
 wmake auto/source/DLpimpleFoam_auto
 wmake auto/source/DLpisoFoam_auto
 wmake auto/source/DLpimpleFoam_oracle

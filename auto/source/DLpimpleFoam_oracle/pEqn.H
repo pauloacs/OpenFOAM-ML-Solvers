@@ -28,7 +28,7 @@ if (pimple.consistent())
     HbyA -= (rAU - rAtU())*fvc::grad(p);
 }
 
-if (pimple.nCorrPiso() <= 1)
+if (pimple.nCorrPISO() <= 1)
 {
     tUEqn.clear();
 }
@@ -45,6 +45,7 @@ while (pimple.correctNonOrthogonal())
     pEqn.setReference(pRefCell, pRefValue);
 
     const auto pEqnPerf = pEqn.solve();
+    oracleTwinResiduals<scalar>().append(pEqnPerf);
 
     // Per-pass GAMG bookkeeping (accumulators declared/reset in the .C file,
     // once per pass, before this include is used) — this is how the twin

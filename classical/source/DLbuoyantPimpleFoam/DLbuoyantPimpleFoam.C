@@ -37,8 +37,7 @@ Description
 #include "fvCFD.H"
 #include "dynamicFvMesh.H"
 #include "fluidThermo.H"
-#include "fluidThermoMomentumTransportModel.H"
-#include "fluidThermophysicalTransportModel.H"
+#include "turbulentFluidThermoModel.H"
 #include "radiationModel.H"
 #include "pimpleControl.H"
 #include "pressureControl.H"
@@ -47,6 +46,7 @@ Description
 #include "localEulerDdtScheme.H"
 #include "fvcSmooth.H"
 #include "POSIX.H"
+#include "../../../auto/source/compat/pimpleResidualControl.H"
 
 #include <time.h>
 
@@ -82,6 +82,13 @@ int main(int argc, char *argv[])
     //#include "setRootCaseLists.H"
     #include "createTime.H"
     #include "createDynamicFvMesh.H"
+    if (mesh.solutionDict().found("PIMPLE"))
+    {
+        normalizePimpleResidualControl
+        (
+            const_cast<dictionary&>(mesh.solutionDict().subDict("PIMPLE"))
+        );
+    }
     #include "createDyMControls.H"
     #include "initContinuityErrs.H"
     #include "createFields.H"
@@ -102,7 +109,7 @@ int main(int argc, char *argv[])
 
     Info<< "\nStarting time loop\n" << endl;
 
-    while (pimple.run(runTime))
+    while (runTime.run())
     {
         #include "readDyMControls.H"
 
@@ -112,11 +119,11 @@ int main(int argc, char *argv[])
         autoPtr<volScalarField> divrhoU;
         if (correctPhi)
         {
-            divrhoU = new volScalarField
+            divrhoU.reset(new volScalarField
             (
                 "divrhoU",
                 fvc::div(fvc::absolute(phi, rho, U))
-            );
+            ));
         }
 
         if (LTS)
@@ -137,7 +144,7 @@ int main(int argc, char *argv[])
         while (pimple.loop())
         {
             int counter = 0;
-            if (pimple.firstPimpleIter() || moveMeshOuterCorrectors)
+            if (pimple.firstIter() || moveMeshOuterCorrectors)
             {
                 // Store previous time values
                 p_rgh_prev = p_rgh;
@@ -147,7 +154,7 @@ int main(int argc, char *argv[])
                 autoPtr<volVectorField> rhoU;
                 if (rhoUf.valid())
                 {
-                    rhoU = new volVectorField("rhoU", rho*U);
+                    rhoU.reset(new volVectorField("rhoU", rho*U));
                 }
 
                 // Do any mesh changes
@@ -179,7 +186,7 @@ int main(int argc, char *argv[])
                 }
             }
 
-            if (pimple.firstPimpleIter() && !pimple.simpleRho())
+            if (pimple.firstIter() && !pimple.SIMPLErho())
             {
                 #include "rhoEqn.H"
             }
@@ -187,7 +194,7 @@ int main(int argc, char *argv[])
             #include "UEqn.H"
             #include "EEqn.H"
 
-            if (pimple.firstPimpleIter())
+            if (pimple.firstIter())
             {
                 // only call the Surrogate Model in the first PIMPLE correction
                 clock_gettime(CLOCK_MONOTONIC, &tw1); // POSIX
@@ -209,7 +216,6 @@ int main(int argc, char *argv[])
             if (pimple.turbCorr())
             {
                 turbulence->correct();
-                thermophysicalTransport->correct();
             }
             delta_p_rgh_CFD = p_rgh - p_rgh_prev;
         }

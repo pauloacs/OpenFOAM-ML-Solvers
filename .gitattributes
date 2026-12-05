@@ -1,2 +1,3 @@
 entrypoint_311.sh text eol=lf
 prep_env311.sh text eol=lf
+tests/docker-smoke.sh text eol=lf

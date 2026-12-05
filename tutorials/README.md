@@ -47,7 +47,7 @@ override to continue if `checkMesh` fails.
 
 ### Prerequisites
 
-Follow the repository setup instructions, source the OpenFOAM 8 environment,
+Follow the repository setup instructions, source the OpenFOAM v2512 environment,
 and build the current solver sources. Older installed binaries may not support
 the pressure-only oracle-compatible mode.
 
@@ -60,11 +60,12 @@ wmake auto/source/DLpisoFoam_oracle
 
 For either surrogate framework, activate the project's Python 3.11 solver environment
 (TensorFlow 2.14 / NumPy 1.x) with `python3` on `PATH` and its libraries on
-`LD_LIBRARY_PATH`. Install the package and serial-MPI Python interface from the
-repository root:
+`LD_LIBRARY_PATH`. Install `mpi4py` using the matching-MPI instructions in
+the [repository setup guide](../README.md#option-2-local-installation), then
+install the package from the repository root:
 
 ```bash
-python3 -m pip install -e '.[mesh_graph]' mpi4py
+python3 -m pip install -e '.[mesh_graph]'
 ```
 
 The gridded framework also uses the scientific Python dependencies in the

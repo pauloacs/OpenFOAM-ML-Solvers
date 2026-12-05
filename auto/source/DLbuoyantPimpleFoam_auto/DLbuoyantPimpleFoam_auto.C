@@ -1,8 +1,7 @@
 #include "fvCFD.H"
 #include "dynamicFvMesh.H"
 #include "fluidThermo.H"
-#include "fluidThermoMomentumTransportModel.H"
-#include "fluidThermophysicalTransportModel.H"
+#include "turbulentFluidThermoModel.H"
 #include "radiationModel.H"
 #include "pimpleControl.H"
 #include "pressureControl.H"
@@ -11,7 +10,7 @@
 #include "localEulerDdtScheme.H"
 #include "SurrogateModel.H"
 #include "MLSampling.H"
-#include "Residuals.H"
+#include "../compat/pimpleResidualControl.H"
 
 #include <algorithm>
 #include <cctype>
@@ -24,49 +23,9 @@
 namespace
 {
 template<class Type>
-void clearSMStageResiduals(const Foam::polyMesh& mesh)
+void clearSMStageResiduals(Foam::polyMesh& mesh)
 {
-    const Foam::List<Foam::word> fieldNames =
-        Foam::Residuals<Type>::fieldNames(mesh);
-
-    forAll(fieldNames, fieldi)
-    {
-        const_cast
-        <
-            Foam::DynamicList<Foam::SolverPerformance<Type>>&
-        >
-        (
-            Foam::Residuals<Type>::field(mesh, fieldNames[fieldi])
-        ).clear();
-    }
-}
-
-template<class Type>
-Foam::label smResidualCount
-(
-    const Foam::polyMesh& mesh,
-    const Foam::word& fieldName
-)
-{
-    return Foam::Residuals<Type>::found(mesh, fieldName)
-        ? Foam::Residuals<Type>::field(mesh, fieldName).size() : 0;
-}
-
-template<class Type>
-Foam::scalar smFirstResidualSince
-(
-    const Foam::polyMesh& mesh,
-    const Foam::word& fieldName,
-    const Foam::label firstSolve
-)
-{
-    if (!Foam::Residuals<Type>::found(mesh, fieldName))
-    {
-        return Foam::GREAT;
-    }
-    const auto& residuals = Foam::Residuals<Type>::field(mesh, fieldName);
-    return firstSolve < residuals.size()
-        ? Foam::cmptMax(residuals[firstSolve].initialResidual()) : Foam::GREAT;
+    mesh.data().solverPerformanceDict().clear();
 }
 
 std::string trim(const std::string& value)
@@ -222,6 +181,19 @@ int main(int argc, char *argv[])
     #include "setRootCaseLists.H"
     #include "createTime.H"
     #include "createDynamicFvMesh.H"
+    if (mesh.dynamic())
+    {
+        FatalErrorInFunction
+            << "DLbuoyantPimpleFoam_auto does not support dynamic meshes."
+            << exit(FatalError);
+    }
+    if (mesh.solutionDict().found("PIMPLE"))
+    {
+        normalizePimpleResidualControl
+        (
+            const_cast<dictionary&>(mesh.solutionDict().subDict("PIMPLE"))
+        );
+    }
     #include "createDyMControls.H"
     #include "initContinuityErrs.H"
     #include "createFields.H"
@@ -575,6 +547,7 @@ int main(int argc, char *argv[])
             }
             Info<< "[SM INTEGRATION] applying PIMPLE_SM overrides." << nl;
         }
+        normalizePimpleResidualControl(controls);
         smOuterUResidualTolerance = mlDict.lookupOrDefault<scalar>
         (
             "smOuterUResidualTolerance", outerResidualTolerance("U", 5e-4)
@@ -639,7 +612,7 @@ int main(int argc, char *argv[])
     {
         runControl.checkOut();
     }
-    while (runControl.run(runTime))
+    while (runTime.run())
     {
         autoPtr<pimpleControl> stepPimple;
         if (smOracleCompatibleIntegration || !smUseInputPredictorState)
@@ -687,7 +660,7 @@ int main(int argc, char *argv[])
             tmp<fvVectorMatrix> equation
             (
                 fvm::ddt(rho, U) + fvm::div(phi, U)
-              + MRF.DDt(rho, U) + turbulence->divDevTau(U)
+              + MRF.DDt(rho, U) + turbulence->divDevRhoReff(U)
              == fvOptions(rho, U)
             );
             if (smOracleCompatibleIntegration)
@@ -740,11 +713,10 @@ int main(int argc, char *argv[])
         while (smInputOnlyStage || pimple.loop())
         {
             int counter = 0;
-            const label firstUSolve = smResidualCount<vector>(mesh, U.name());
-            const label firstEnergySolve =
-                smResidualCount<scalar>(mesh, thermo.he().name());
+            scalar smCurrentUResidual = GREAT;
+            scalar smCurrentEnergyResidual = GREAT;
             const bool firstPredictionStage =
-                smInputOnlyStage || pimple.firstPimpleIter();
+                smInputOnlyStage || pimple.firstIter();
             if (firstPredictionStage && !timeStepStartCaptured)
             {
                 U_time_prev = U;
@@ -775,7 +747,7 @@ int main(int argc, char *argv[])
                 Info<< "[SM DIRECT] injected pressure patches constrained "
                     << "before fresh momentum solve." << nl;
             }
-            if (!densityEquationSolved && !pimple.simpleRho())
+            if (!densityEquationSolved && !pimple.SIMPLErho())
             {
                 #include "rhoEqn.H"
                 densityEquationSolved = true;
@@ -1188,17 +1160,12 @@ int main(int argc, char *argv[])
             if (pimple.turbCorr())
             {
                 turbulence->correct();
-                thermophysicalTransport->correct();
                 turbulenceCorrected = true;
             }
             if (modelPredicted && smOracleCompatibleIntegration)
             {
-                const scalar uResidual =
-                    smFirstResidualSince<vector>(mesh, U.name(), firstUSolve);
-                const scalar energyResidual = smFirstResidualSince<scalar>
-                (
-                    mesh, thermo.he().name(), firstEnergySolve
-                );
+                const scalar uResidual = smCurrentUResidual;
+                const scalar energyResidual = smCurrentEnergyResidual;
                 if
                 (
                     uResidual < smOuterUResidualTolerance
@@ -1209,7 +1176,6 @@ int main(int argc, char *argv[])
                     if (!turbulenceCorrected)
                     {
                         turbulence->correct();
-                        thermophysicalTransport->correct();
                     }
                     Info<< "[SM ORACLE COMPAT] outer residual tolerance "
                         << "satisfied: U=" << uResidual

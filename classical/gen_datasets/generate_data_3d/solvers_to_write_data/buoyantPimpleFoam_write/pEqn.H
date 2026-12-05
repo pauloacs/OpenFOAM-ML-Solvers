@@ -1,4 +1,4 @@
-if (!mesh.steady() && !pimple.simpleRho())
+if (!mesh.steady() && !pimple.SIMPLErho())
 {
     rho = thermo.rho();
 }
@@ -11,7 +11,7 @@ const volScalarField rAU("rAU", 1.0/UEqn.A());
 const surfaceScalarField rhorAUf("rhorAUf", fvc::interpolate(rho*rAU));
 volVectorField HbyA(constrainHbyA(rAU*UEqn.H(), U, p_rgh));
 
-if (pimple.nCorrPiso() <= 1)
+if (pimple.nCorrPISO() <= 1)
 {
     tUEqn.clear();
 }
@@ -145,12 +145,12 @@ if (adjustMass && !thermo.incompressible())
     p.correctBoundaryConditions();
 }
 
-if (mesh.steady() || pimple.simpleRho() || adjustMass)
+if (mesh.steady() || pimple.SIMPLErho() || adjustMass)
 {
     rho = thermo.rho();
 }
 
-if ((mesh.steady() || pimple.simpleRho()) && !pimple.transonic())
+if ((mesh.steady() || pimple.SIMPLErho()) && !pimple.transonic())
 {
     rho.relax();
 }

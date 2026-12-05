@@ -3,7 +3,7 @@
     (
         fvm::ddt(Urel)
       + fvm::div(phi, Urel)
-      + turbulence->divDevSigma(Urel)
+      + turbulence->divDevReff(Urel)
       + SRF->Su()
      ==
         fvOptions(Urel)
