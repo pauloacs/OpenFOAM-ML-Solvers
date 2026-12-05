@@ -4,8 +4,10 @@ import tensorflow as tf
 
 class MeshGraphShifter(tf.keras.Model):
     def __init__(self, graph, input_channels, width=24, steps=4, predict_velocity=False,
-                 velocity_output_mode='direct'):
+                 velocity_output_mode='direct', pressure_head='shifter'):
         super().__init__()
+        if pressure_head not in ('shifter', 'direct'):
+            raise ValueError('Unsupported pressure_head.')
         if velocity_output_mode not in ('direct', 'shift_source', 'shift_source_component'):
             raise ValueError('Unsupported velocity_output_mode.')
         if velocity_output_mode != 'direct' and not predict_velocity:
@@ -22,7 +24,8 @@ class MeshGraphShifter(tf.keras.Model):
         self.edge_encoder = tf.keras.layers.Dense(width, activation='tanh')
         self.node_updates = [tf.keras.layers.Dense(width, activation='swish') for _ in range(steps)]
         self.norms = [tf.keras.layers.LayerNormalization() for _ in range(steps)]
-        self.shift = tf.keras.layers.Dense(3, activation='tanh', kernel_initializer='zeros')
+        self.shift = (tf.keras.layers.Dense(3, activation='tanh', kernel_initializer='zeros')
+                      if pressure_head == 'shifter' else None)
         self.source_head = tf.keras.layers.Dense(1, kernel_initializer='zeros')
         self.velocity_head = tf.keras.layers.Dense(3, kernel_initializer='zeros') if predict_velocity and velocity_output_mode == 'direct' else None
         self.velocity_shift_head = (tf.keras.layers.Dense(3, activation='tanh', kernel_initializer='zeros')
@@ -43,7 +46,8 @@ class MeshGraphShifter(tf.keras.Model):
             local = tf.math.unsorted_segment_sum(messages, self.source, self.node_count)
             context = tf.broadcast_to(tf.reduce_mean(hidden, axis=0, keepdims=True), tf.shape(hidden))
             hidden = norm(hidden + update(tf.concat((hidden, local, context), axis=1)))
-        outputs = [self.shift(hidden), self.source_head(hidden)]
+        shift = self.shift(hidden) if self.shift is not None else tf.zeros((tf.shape(hidden)[0], 3), dtype=hidden.dtype)
+        outputs = [shift, self.source_head(hidden)]
         if self.velocity_head is not None:
             outputs.append(self.velocity_head(hidden))
         if self.velocity_shift_head is not None:

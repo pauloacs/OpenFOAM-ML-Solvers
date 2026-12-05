@@ -100,6 +100,13 @@ native to the buoyant solver. Compare equivalent timesteps and include the
 extra reconstruction/pressure solves, inference and training in total cost.
 Prediction RMSE reductions alone do not measure solver acceleration.
 
+For transient buoyant cases with `simpleRho` disabled, the density equation
+is solved once at the start of each timestep before the first momentum
+predictor, as in native `buoyantPimpleFoam`. This also applies when the first
+predictor is a feature-only stage; it must not be solved again when normal
+PIMPLE resumes. Previously the initial density solve was omitted, so inactive
+surrogate runs were not equivalent to stock at a restart.
+
 Focused runtime regressions use isolated copies of the water Boussinesq case
 and deterministic synthetic pressure/joint predictions:
 

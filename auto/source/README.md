@@ -29,9 +29,13 @@ injects the reference estimate and continues the configured PIMPLE loops. The
 PISO oracle defaults to `oraclePisoMode true`: it solves the momentum predictor
 once, injects pressure and velocity, then reuses that momentum matrix for the
 inner pressure correctors. It requires `nOuterCorrectors 1`,
-`integrationMode pressureForceThenReconstruct`, and
-`stateReconstructionCorrectors 0`. Reconstruction warm-start is skipped in
-this direct PISO path. Pressure correctors still update velocity algebraically.
+`integrationMode pressureForceThenReconstruct` or
+`directPressureForceCorrection`, and
+`stateReconstructionCorrectors 0`. With `directPressureForceCorrection`, PISO
+applies `-rAU*grad(pForecast-pPredictor)` to the saved predictor velocity,
+refreshes flux, then runs pressure correctors; this mode requires
+`warmStartStateReconstruction false`. Pressure correctors still update velocity
+algebraically.
 
 The executable name selects the default mode; `oraclePisoMode` in
 `system/oracleDict` explicitly overrides it. Both oracles use a reference
@@ -50,6 +54,14 @@ When present, `graphFullCoarsePrediction` takes precedence over
 `dp`. If the flag is omitted, set `graphPressureMode` to either `dp` or
 `ddpResidual`; `dpResidual` is not a supported value. Check the
 `[ORACLE GRAPH]` startup line for the resolved settings.
+
+For `forecastPressurePredictor` with graph `ddpResidual` pressure,
+`forecastCausalPressureBoundaries true` uses the weighted previous pressure
+increment on boundary patches instead of the current reference increment.
+It defaults to `false` for compatibility with existing oracle logs and is
+rejected for other integration or graph pressure modes. The current reference
+`ddp` is still used for the interior oracle prediction, so this is an
+idealized diagnostic rather than a causal surrogate.
 
 For example, the following protects the obstacle patch's owner cells and
 14 additional face-adjacent layers throughout level-2 coarsening:

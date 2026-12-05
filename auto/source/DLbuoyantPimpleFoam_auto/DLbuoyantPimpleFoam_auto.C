@@ -676,6 +676,7 @@ int main(int argc, char *argv[])
         bool timeStepStartCaptured = false;
         bool modelPredicted = false;
         bool injectionPending = false;
+        bool densityEquationSolved = false;
         bool smInputOnlyStage = surrogateActive && !smUseInputPredictorState;
         bool smRefreshInjectedPressurePatches = false;
         #include "smReconstructState.H"
@@ -773,6 +774,11 @@ int main(int argc, char *argv[])
                 smRefreshInjectedPressurePatches = false;
                 Info<< "[SM DIRECT] injected pressure patches constrained "
                     << "before fresh momentum solve." << nl;
+            }
+            if (!densityEquationSolved && !pimple.simpleRho())
+            {
+                #include "rhoEqn.H"
+                densityEquationSolved = true;
             }
             #include "UEqn.H"
             if (!smInputOnlyStage)

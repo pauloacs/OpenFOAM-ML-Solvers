@@ -84,7 +84,10 @@ def final_velocity_error_metrics(start_velocity, predicted_increment, truth_incr
     return metrics
 
 
-def target_slice_geometry(handle, centres):
+def target_slice_geometry(handle, centres, slice_axis='z'):
+    if slice_axis not in ('y', 'z'):
+        raise ValueError("plot_slice_axis must be 'y' or 'z'.")
+    normal_axis = 'xyz'.index(slice_axis)
     centres = np.asarray(centres, dtype=float)
     bounds = np.array([centres.min(axis=0), centres.max(axis=0)])
     if 'boundary_coordinates' in handle:
@@ -95,12 +98,12 @@ def target_slice_geometry(handle, centres):
     patch_ids = [int(name.split('_')[-1]) for name, value in handle.attrs.items()
                  if name.startswith('patch_')
                  and (value.decode() if isinstance(value, bytes) else str(value)) == 'obstacle']
-    slice_z = .5 * (bounds[0, 2] + bounds[1, 2])
+    slice_z = .5 * (bounds[0, normal_axis] + bounds[1, normal_axis])
     obstacle_points = None
     if patch_ids and 'boundary_coordinates' in handle and 'boundary_patches' in handle:
         obstacle_points = handle['boundary_coordinates'][:][np.isin(handle['boundary_patches'][:], patch_ids)]
         if len(obstacle_points):
-            slice_z = .5 * (obstacle_points[:, 2].min() + obstacle_points[:, 2].max())
+            slice_z = .5 * (obstacle_points[:, normal_axis].min() + obstacle_points[:, normal_axis].max())
     return slice_z, bounds, obstacle_points
 
 
@@ -113,7 +116,8 @@ def plot_training_target_slices(handle, sample_keys, centres, volumes, config, d
     from .plots import plot_target_z_slice
     centres = np.asarray(centres, dtype=float)
     volumes = np.asarray(volumes, dtype=float).reshape(-1)
-    slice_z, bounds, obstacle_points = target_slice_geometry(handle, centres)
+    slice_axis = config.get('plot_slice_axis', 'z')
+    slice_z, bounds, obstacle_points = target_slice_geometry(handle, centres, slice_axis)
     output_directory = Path(directory)
     written = []
     for name in sample_keys:
@@ -123,13 +127,13 @@ def plot_training_target_slices(handle, sample_keys, centres, volumes, config, d
         elif 'dp' in group and 'dpPrev' in group:
             ddp = group['dp'][:] - group['dpPrev'][:]
         else:
-            raise ValueError(f'Missing pressure target fields for Z-slice diagnostics in {name}.')
+            raise ValueError(f'Missing pressure target fields for {slice_axis}-slice diagnostics in {name}.')
         if 'dp' in group:
             dp = group['dp'][:]
         elif 'dpPrev' in group:
             dp = ddp + group['dpPrev'][:]
         else:
-            raise ValueError(f'Missing dp or dpPrev for Z-slice diagnostics in {name}.')
+            raise ValueError(f'Missing dp or dpPrev for {slice_axis}-slice diagnostics in {name}.')
         dp = np.asarray(dp, dtype=float).reshape(-1)
         ddp = np.asarray(ddp, dtype=float).reshape(-1)
         dp -= np.average(dp, weights=volumes)
@@ -140,7 +144,7 @@ def plot_training_target_slices(handle, sample_keys, centres, volumes, config, d
             velocity_fields = {field: group[field][:] for field in ('dU', 'dUStar', 'dUCorrPrev', 'dUPrev')
                                if field in group}
             if 'dU' not in velocity_fields:
-                raise ValueError(f'Missing dU target for Z-slice diagnostics in {name}.')
+                raise ValueError(f'Missing dU target for {slice_axis}-slice diagnostics in {name}.')
             required_fields = (('dUStar',) if velocity_target_name == 'dUCorr'
                                else ('dUStar', 'dUCorrPrev') if velocity_target_name == 'ddUCorr' else ())
             if not all(field in velocity_fields for field in required_fields):
@@ -151,7 +155,7 @@ def plot_training_target_slices(handle, sample_keys, centres, volumes, config, d
             fields['velocity_target'] = velocity_target_from_fields(velocity_fields, config)
         written.append(plot_target_z_slice(centres, fields, output_directory, name,
                                            z_slice=slice_z, velocity_target_name=velocity_target_name,
-                                           mesh_bounds=bounds, obstacle_points=obstacle_points))
+                                           mesh_bounds=bounds, obstacle_points=obstacle_points, slice_axis=slice_axis))
     return written
 
 
@@ -167,12 +171,16 @@ def evaluate_validation(model, samples, sample_keys, graph, stats, config, sourc
     plot_directory.mkdir(parents=True, exist_ok=True)
     mode = config.get('var_to_predict', 'ddp')
     joint = config.get('predict_dU_output', False)
+    slice_axis = config.get('plot_slice_axis', 'z')
+    if slice_axis not in ('y', 'z'):
+        raise ValueError("plot_slice_axis must be 'y' or 'z'.")
+    slice_axis_index = 'xyz'.index(slice_axis)
     records = []
     native_records = []
     obstacle_error_records = []
     with h5py.File(source, 'r') as handle:
         if config.get('plot_training', True) and 'centres' in graph:
-            slice_z, slice_bounds, slice_obstacle_points = target_slice_geometry(handle, graph['centres'])
+            slice_z, slice_bounds, slice_obstacle_points = target_slice_geometry(handle, graph['centres'], slice_axis)
         obstacle_points = None
         if 'boundary_coordinates' in handle and 'boundary_patches' in handle:
             patch_name = config.get('loss_obstacle_patch', 'obstacle')
@@ -300,9 +308,9 @@ def evaluate_validation(model, samples, sample_keys, graph, stats, config, sourc
                                     group['dUPrev'][:] if 'dUPrev' in group else np.zeros_like(residual_velocity), config)
                             prediction_fields.update(dU=total_velocity, velocity_target=residual_velocity)
                         plot_target_z_slice(graph['centres'], reference_fields,
-                            plot_directory / 'validation_z_images', name, z_slice=slice_z,
+                            plot_directory / f'validation_{slice_axis}_images', name, z_slice=slice_z,
                             velocity_target_name=velocity_mode, mesh_bounds=slice_bounds, predictions=prediction_fields,
-                            obstacle_points=slice_obstacle_points)
+                            obstacle_points=slice_obstacle_points, slice_axis=slice_axis)
                     if joint:
                         native_metrics['velocity_rmse'] = float(np.sqrt(np.average(np.sum(velocity_error ** 2, axis=1),
                                                                                   weights=graph['volumes'])))
@@ -326,11 +334,13 @@ def evaluate_validation(model, samples, sample_keys, graph, stats, config, sourc
                             graph['volumes'], directory, plot_name, mesh_label='whole full-resolution CFD mesh')
                         if index < 3:
                             plot_pressure_comparison(graph['centres'], graph['volumes'], native['prediction'], native['previous'],
-                                directory, plot_name, truth_dp=native['truth'], mean_free=True, prediction_mode=mode, write_metrics=False)
+                                directory, plot_name, truth_dp=native['truth'], mean_free=True, slice_axis=slice_axis_index,
+                                prediction_mode=mode, write_metrics=False)
                         if joint:
                             plot_velocity_comparison(graph['centres'], native['velocity'], native['velocity_truth'], directory,
                                 plot_name, previous=native['previous_velocity'], volumes=graph['volumes'],
-                                start_velocity=native['start_velocity'], mesh_label='whole full-resolution CFD mesh')
+                                start_velocity=native['start_velocity'], mesh_label='whole full-resolution CFD mesh',
+                                slice_axis=slice_axis_index)
                 if config.get('plot_training', True):
                     plot_resolution_error_distribution(distribution_fields, full_directory, f'validation_{name}')
             records.append(dict(sample=name, **metrics))
@@ -338,8 +348,9 @@ def evaluate_validation(model, samples, sample_keys, graph, stats, config, sourc
                 plot_name = f'validation_{name}'
                 plot_pressure_comparison(graph['coarse_centres'], graph['coarse_volumes'], predicted, previous,
                                          plot_directory, plot_name, truth_dp=truth, mean_free=True,
-                                         prediction_mode=mode, write_metrics=False)
-                for axis, fraction in ((0, .5), (1, .5), (2, .25), (2, .75)):
+                                         slice_axis=slice_axis_index, prediction_mode=mode, write_metrics=False)
+                slice_positions = ((1, .25), (1, .75)) if slice_axis == 'y' else ((0, .5), (1, .5), (2, .25), (2, .75))
+                for axis, fraction in slice_positions:
                     plot_pressure_comparison(graph['coarse_centres'], graph['coarse_volumes'], predicted, previous,
                                              plot_directory, f'{plot_name}_{"xyz"[axis]}_{fraction:g}',
                                              truth_dp=truth, mean_free=True, slice_axis=axis,
@@ -347,16 +358,17 @@ def evaluate_validation(model, samples, sample_keys, graph, stats, config, sourc
                 plot_prediction_statistics(predicted, previous, truth, graph['coarse_volumes'], plot_directory, plot_name)
                 if native_pressure_error is not None:
                     plot_obstacle_pressure_error_map(graph['centres'], native_pressure_error,
-                                                     obstacle_points, plot_directory, plot_name)
-                plot_shifter_components(graph['coarse_centres'], output.numpy(), gradient, stats['target_scale'],
-                                        pressure_scale, plot_directory, plot_name)
+                                                     obstacle_points, plot_directory, plot_name, slice_axis=slice_axis_index)
+                if config.get('graph_pressure_head', 'shifter') == 'shifter':
+                    plot_shifter_components(graph['coarse_centres'], output.numpy(), gradient, stats['target_scale'],
+                                            pressure_scale, plot_directory, plot_name, slice_axis=slice_axis_index)
                 if joint:
                     plot_velocity_comparison(
                         graph['coarse_centres'], velocity, velocity_truth, plot_directory, plot_name,
                         previous=previous_velocity,
                         residual_prediction=velocity_residual if config.get('velocity_var_to_predict', 'dU') == 'ddU' else None,
                         residual_truth=velocity_residual_truth if config.get('velocity_var_to_predict', 'dU') == 'ddU' else None,
-                        volumes=graph['coarse_volumes'], start_velocity=start_velocity
+                        volumes=graph['coarse_volumes'], start_velocity=start_velocity, slice_axis=slice_axis_index
                     )
     if native_records:
         full_directory = plot_directory / 'full_resolution'
@@ -457,6 +469,22 @@ def main(argv=None):
             adaptive_extra_levels=int(config.get('graph_adaptive_extra_levels', 1)) if adaptive else 0,
             obstacle_patch=config.get('graph_obstacle_patch', 'obstacle'),
             obstacle_layers=config.get('graph_obstacle_protection_layers', 0))
+        obstacle_fraction = float(config.get('graph_coarse_obstacle_fraction', 0.))
+        loss_weights = coarse_volume_weights(graph['coarse_volumes'], config.get('graph_volume_weight_power', 1.))
+        obstacle_weighting = None
+        if obstacle_fraction:
+            from scipy.spatial import cKDTree
+            _, _, obstacle_points = target_slice_geometry(handle, centres)
+            if obstacle_points is None or not len(obstacle_points):
+                raise ValueError('Coarse obstacle weighting requires sampled obstacle boundary geometry.')
+            radius = float(config.get('graph_coarse_obstacle_radius', .05))
+            near = cKDTree(obstacle_points).query(centres)[0] <= radius
+            roi_share = restrict(near.astype(float), graph['mapping'], graph['volumes'], graph['coarse_count'])
+            focused = roi_share * graph['coarse_volumes']
+            if not focused.sum():
+                raise ValueError('No cells inside graph_coarse_obstacle_radius.')
+            loss_weights = (1 - obstacle_fraction) * loss_weights + obstacle_fraction * focused / focused.sum()
+            obstacle_weighting = dict(fraction=obstacle_fraction, radius=radius, native_cells=int(near.sum()))
         if native_enabled:
             from foamlib import FoamFile
             from .native_loss import native_loss_geometry
@@ -479,10 +507,13 @@ def main(argv=None):
             sample_keys = sample_keys[-args.window_frames:]
         if len(sample_keys) < 3:
             raise ValueError('At least three timestep samples are required for graph training/validation.')
+        slice_axis = config.get('plot_slice_axis', 'z')
+        if slice_axis not in ('y', 'z'):
+            raise ValueError("plot_slice_axis must be 'y' or 'z'.")
         if args.evaluate_only and args.plot_dir:
-            target_plot_directory = Path(args.plot_dir) / 'target_z_slices'
+            target_plot_directory = Path(args.plot_dir) / f'target_{slice_axis}_slices'
         else:
-            target_plot_directory = data_dir / 'training_plots' / config.get('var_to_predict', 'ddp') / 'target_z_slices'
+            target_plot_directory = data_dir / 'training_plots' / config.get('var_to_predict', 'ddp') / f'target_{slice_axis}_slices'
         target_split = max(1, min(len(sample_keys) - 1, int(.8 * len(sample_keys))))
         plot_training_target_slices(handle, sample_keys[:target_split], centres, volumes, config, target_plot_directory)
         samples = []
@@ -551,7 +582,7 @@ def main(argv=None):
                     width=int(config.get('graph_width', 24)), steps=int(config.get('graph_steps', 4)),
                     channels=len(mean), samples=len(samples), training=split, validation=len(validation),
                     predict_dU_output=bool(joint), velocity_var_to_predict=config.get('velocity_var_to_predict', 'dU'),
-                    velocity_output_mode=velocity_output_mode,
+                    velocity_output_mode=velocity_output_mode, pressure_head=config.get('graph_pressure_head', 'shifter'),
                     velocity_target=('final_velocity_increment_minus_predictor'
                                      if config.get('velocity_var_to_predict') == 'dUCorr'
                                      else 'difference_of_predictor_to_final_corrections'
@@ -568,6 +599,8 @@ def main(argv=None):
                     'channels', 'predict_dU_output', 'velocity_var_to_predict', 'velocity_output_mode'):
             if previous_metadata.get(key) != metadata[key]:
                 raise ValueError(f'Cannot reuse mesh-graph checkpoint: {key} changed.')
+        if previous_metadata.get('pressure_head', 'shifter') != metadata['pressure_head']:
+            raise ValueError('Cannot reuse mesh-graph checkpoint: pressure_head changed.')
         if velocity_output_mode == 'shift_source_component':
             for key in ('velocity_shift_correction_factor', 'velocity_shift_correction_weight'):
                 if previous_metadata.get(key) != metadata[key]:
@@ -588,7 +621,7 @@ def main(argv=None):
     if args.evaluate_only:
         from .graph_model import MeshGraphShifter
         model = MeshGraphShifter(graph, len(mean), metadata['width'], metadata['steps'], predict_velocity=joint,
-                                 velocity_output_mode=velocity_output_mode)
+                                 velocity_output_mode=velocity_output_mode, pressure_head=metadata['pressure_head'])
         model.load_weights(str(data_dir / 'graph_weights.h5'))
         return evaluate_validation(model, validation, sample_keys[split:], graph,
             dict(mean=mean, std=std, target_scale=target_scale, velocity_scale=velocity_scale,
@@ -599,6 +632,8 @@ def main(argv=None):
     metadata['graph_loss'] = config.get('graph_loss', 'coarse_mse')
     metadata['coarse_volume_weight_power'] = float(config.get('graph_volume_weight_power', 1.0))
     metadata['epochs_requested'] = config.get('num_epochs', 200)
+    if obstacle_weighting is not None:
+        metadata['coarse_obstacle_weighting'] = obstacle_weighting
     started_utc = datetime.now(timezone.utc).isoformat()
     plot_root = data_dir / 'training_plots' / config.get('var_to_predict', 'ddp')
     if args.resume:
@@ -640,7 +675,7 @@ def main(argv=None):
 
     tf.keras.utils.set_random_seed(42)
     model = MeshGraphShifter(graph, len(mean), metadata['width'], metadata['steps'], predict_velocity=joint,
-                             velocity_output_mode=velocity_output_mode)
+                             velocity_output_mode=velocity_output_mode, pressure_head=metadata['pressure_head'])
     if args.resume:
         model.load_weights(str(data_dir / 'graph_weights.h5'))
     optimizer = tf.keras.optimizers.Adam(float(config.get('lr', 5e-4)))
@@ -648,10 +683,7 @@ def main(argv=None):
     gauge_weights = tf.constant(
         coarse_volume_weights(graph['coarse_volumes']), dtype=tf.float32
     )
-    loss_weights = tf.constant(
-        coarse_volume_weights(graph['coarse_volumes'], metadata['coarse_volume_weight_power']),
-        dtype=tf.float32
-    )
+    loss_weights = tf.constant(loss_weights, dtype=tf.float32)
 
     @tf.function
     def step(features, gradient, label, training, native_sample=None, velocity_gradient=None):
