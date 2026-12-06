@@ -2,16 +2,19 @@
 
 **Deep Learning-Enhanced CFD Solvers for Accelerated Fluid Flow Simulations**
 
-> **OpenFOAM versions:** this branch supports the modern OpenCFD/Keysight
-> OpenFOAM v2512 distribution. The Foundation OpenFOAM 8 version used in
-> previous years is preserved in the `legacy/openfoam8` branch.
+> **OpenFOAM versions:** this branch supports OpenCFD/Keysight OpenFOAM v2512.
+> The previously supported Foundation OpenFOAM 8 code is available in the
+> `legacy/openfoam8` branch.
 >
-> The v2512 port is being validated and is not yet a production release; see
-> [AUTO workflow notes](auto/README.md) for case and parallel limitations.
+> The v2512 image and representative short solver tests have passed. These
+> checks do not validate every case or establish numerical equivalence with
+> OpenFOAM 8. See [AUTO workflow notes](auto/README.md) for limitations.
 
 ## 📋 Contents
 
 - [Introduction](#-introduction)
+- [Choose a Solver Workflow](#choose-a-solver-workflow)
+- [Surrogate Packages](#surrogate-packages)
 - [Surrogate Model Overview](#surrogate-model-overview)
 - [What This Repository Enables](#-what-this-repository-enables)
 - [Key Features](#-key-features)
@@ -26,10 +29,9 @@
     - [Part 2.1: Generate CFD Training Data](#part-21-generate-cfd-training-data)
     - [Part 2.2: Train the Surrogate Model](#part-22-train-the-surrogate-model)
   - [Part 3: Running Your First CFD Simulation with the Surrogate Model](#part-3--running-your-first-cfd-simulation-with-the-surrogate-model)
-    - [Part 3.1: Run the DLpisoFoam Test Case with the PRE-TRAINED Surrogate Model](#part-31-run-the-dlpisofoam-test-case-with-the-pre-trained-surrogate-model)
+    - [Part 3.1: Run DLpisoFoam with a Pre-trained Surrogate Model](#part-31-run-dlpisofoam-with-a-pre-trained-surrogate-model)
     - [Part 3.2: Run DLpisoFoam with YOUR trained Surrogate model](#part-32-run-dlpisofoam-with-your-trained-surrogate-model)
 - [AUTO Workflow: Sampling, Training and Simulation](#auto-workflow-sampling-training-and-simulation)
-- [Choose a Solver Workflow](#choose-a-solver-workflow)
 - [Available CFD Solvers](#-available-cfd-solvers)
   - [DLpisoFoam](#dlpisofoam)
   - [DLpimpleFoam_auto](#dlpimplefoam_auto)
@@ -133,7 +135,7 @@ workflows, but is not a dependency of the current AUTO backends.
 This repository provides a complete workflow for accelerating CFD simulations with machine learning:
 1. **Generate Training Data**: Run CFD simulations to create datasets (examples in `classical/gen_datasets/`)
 2. **Train Surrogate Models**: Train pressure surrogates separately (tools in `classical/train_SM/`)
-3. **Deploy in Production**: Integrate trained models with custom OpenFOAM-based solvers for accelerated simulations (examples in `tutorials/`)
+3. **Run simulations**: Integrate trained models with custom OpenFOAM-based solvers (examples in `tutorials/`)
 
 Alternatively, **sample, train and simulate in one AUTO run** using `DLpimpleFoam_auto` or `DLpisoFoam_auto`. PIMPLE uses outer coupling; PISO performs one momentum predictor followed by inner pressure corrections. Both retain conventional CFD pressure correction.
 
@@ -144,12 +146,12 @@ Alternatively, **sample, train and simulate in one AUTO run** using `DLpimpleFoa
 - 🚀 **Accelerated simulations**: Up to 40% less iterations required to convergence when compared to standard OpenFOAM solvers
 - 🧠 **ML-powered**: Machine Learning surrogate models enhance pressure Poisson solver
 - 🌡️ **Multiple physics**: Supports isothermal and thermal flows
-- 🔧 **OpenFOAM compatible**: Drop-in replacement for `pisoFoam` and `buoyantPimpleFoam`
+- 🔧 **OpenFOAM v2512 compatible**: Custom PISO and buoyant PIMPLE solvers with case and model setup requirements
 - 🤖 **Self-training**: `DLpimpleFoam_auto` trains its surrogate model automatically during the simulation — no pre-trained model needed
 - **Isothermal AUTO PIMPLE**: `DLpimpleFoam_auto` supports gridded CNN shifters and mesh-graph shifters, with pressure-only or supported joint pressure/velocity prediction
 - **Isothermal AUTO PISO**: `DLpisoFoam_auto` runs one predictor, injects the learned estimate, then iterates pressure corrections without an additional momentum solve
 - **Controlled oracle comparisons**: `DLpimpleFoam_oracle` and `DLpisoFoam_oracle` compare conventional CFD with idealized reference-field injection to study the attainable integration benefit
-- 🐳 **Docker ready**: Pre-built containers for easy deployment
+- 🐳 **Docker ready**: Build an image using the precompiled OpenFOAM v2512 base
 - 📊 **2D & 3D**: Surrogate models available for both 2D and 3D simulation cases
 
 ---
@@ -231,12 +233,11 @@ For the self-training isothermal solver, complete environment setup and then ski
 
 The Dockerfile uses the official precompiled OpenCFD v2512 image and builds
 the repository's solvers into it; startup does not rebuild or install them.
-The pre-existing `pauloacs/dlpisofoam:latest` image may still contain Foundation
-8 and must not be used as a v2512 image without verifying its published version.
-The v2512 image has passed the smoke test below; broader case and numerical
-validation remains in progress.
+The existing `pauloacs/dlpisofoam:latest` image may contain Foundation 8; verify
+its OpenFOAM version before use. The v2512 image has passed the smoke and
+integration tests below, but these do not cover every case configuration.
 
-#### Or build locally:
+#### Build the image:
 ```bash
 docker build -t dlpisofoam:v2512 .
 ```
@@ -244,6 +245,9 @@ docker build -t dlpisofoam:v2512 .
 Check the installed solver commands, Python packages, two-rank OpenMPI setup,
 and compact AUTO graph-training tutorial with
 `bash tests/docker-smoke.sh dlpisofoam:v2512`.
+Run additional PIMPLE graph and gridded tutorials, an oracle case, a
+trained-model restart, and the graph parallel-inference guard with
+`bash tests/openfoam-integration.sh dlpisofoam:v2512`.
 
 #### Run container:
 ```bash
@@ -364,11 +368,17 @@ These files are ready to use with the CFD solvers - the model weights/biases loa
 
 ## Part 3: 🏃 Running Your First CFD Simulation with the Surrogate Model
 
-### Part 3.1: Run DLpisoFoam with the PRE-TRAINED Surrogate Model
+### Part 3.1: Run DLpisoFoam with a Pre-trained Surrogate Model
+
+The example includes weights and normalization files, but you must supply the
+matching `tucker_factors.pkl` before running it. The model artifacts must match
+the case and surrogate configuration; use the [AUTO quick start](#auto-workflow-sampling-training-and-simulation)
+if you do not have a compatible trained model.
 
 ```bash
-# Navigate to a complete pretrained-model case
+# Navigate to the example case and add its compatible Tucker factors
 cd classical/tutorials/DLpisoFoam/array_of_cyls
+cp /path/to/compatible/tucker_factors.pkl .
 
 # Build the case mesh and run the solver
 bash run_sim.sh

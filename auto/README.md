@@ -7,17 +7,18 @@ potential; it does not train or load a surrogate.
 
 ## OpenFOAM v2512 Port Status
 
-The solver port now targets OpenCFD/Keysight v2512 and is being validated.
-Earlier v2606 serial smoke tests
-cover the isothermal AUTO and oracle variants, the buoyant AUTO solver, and
-short restart runs. A two-rank PISO oracle run and a two-rank PISO AUTO run
-with a synthetic surrogate also complete. These are small tests, not
-validation of accuracy, speedup, or all case configurations.
+The solver port targets OpenCFD/Keysight v2512 and is being validated. Short
+serial tests cover graph and gridded AUTO training and prediction, an oracle
+case, buoyant solvers, and a trained graph-model restart. Two-rank PISO oracle
+and AUTO tests also complete; the parallel AUTO test uses a synthetic
+surrogate. These are small tests, not validation of accuracy, speedup, or all
+case configurations. Run the reproducible tutorial and restart checks with
+`bash tests/openfoam-integration.sh dlpisofoam:v2512` after building the image.
 
 - The mesh-graph inference backend currently requires a serial OpenFOAM case;
   it explicitly rejects parallel inference.
 - `DLbuoyantPimpleFoam_auto` requires a static mesh. The classical buoyant
-  solver completed a short solid-body moving-mesh probe with the v2606 flux
+  solver completed a short v2512 solid-body moving-mesh probe with the flux
   correction. Moving cases need suitable `pcorr` and `pcorrFinal` solver
   settings and a `div(meshPhi,p)` scheme; topology changes remain untested.
 - A buoyant AUTO case using `default none` in `divSchemes` must provide the
