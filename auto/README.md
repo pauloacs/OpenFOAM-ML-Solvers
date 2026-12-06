@@ -5,6 +5,35 @@ solver samples fields, trains an initial surrogate, and activates it during
 the same simulation. The oracle replays reference fields to assess integration
 potential; it does not train or load a surrogate.
 
+## OpenFOAM v2512 Port Status
+
+The solver port targets OpenCFD/Keysight v2512 and is being validated. Short
+serial tests cover graph and gridded AUTO training and prediction, an oracle
+case, buoyant solvers, and a trained graph-model restart. Two-rank PISO oracle
+and AUTO tests also complete; the parallel AUTO test uses a synthetic
+surrogate. These are small tests, not validation of accuracy, speedup, or all
+case configurations. Run the reproducible tutorial and restart checks with
+`bash tests/openfoam-integration.sh dlpisofoam:v2512` after building the image.
+
+- The mesh-graph inference backend currently requires a serial OpenFOAM case;
+  it explicitly rejects parallel inference.
+- `DLbuoyantPimpleFoam_auto` requires a static mesh. The classical buoyant
+  solver completed a short v2512 solid-body moving-mesh probe with the flux
+  correction. Moving cases need suitable `pcorr` and `pcorrFinal` solver
+  settings and a `div(meshPhi,p)` scheme; topology changes remain untested.
+- A buoyant AUTO case using `default none` in `divSchemes` must provide the
+  surrogate feature schemes, including `div(UStar)`, when those fields are
+  computed. Configure them explicitly for the case.
+- Legacy scalar entries in `PIMPLE.residualControl` are converted in memory to
+  OpenCFD dictionary entries for the ported PIMPLE solvers. Runtime dictionary
+  reload and all control combinations still need broader testing.
+- The tested `train=True` restart begins its sampling schedule again. For a
+  restart with an existing trained model, `train=False` was tested, but
+  continuity of surrogate history across restart has not been established.
+- Use an MPI launcher and `mpi4py` built against the same MPI implementation
+  as OpenFOAM. A Conda environment can otherwise put a different `mpirun`
+  ahead of the OpenFOAM launcher on `PATH`.
+
 ## Current Components
 
 - `tutorials/DLpimpleFoam_auto/`: gridded pressure-only and graph pressure-only/joint cases.
@@ -116,7 +145,7 @@ export SM_INCOMPRESSIBLE_SOLVER="$(command -v DLpimpleFoam_auto)"
 python -m unittest discover -s testing_oct_2026 -p test_buoyant_sm_integration.py -v
 ```
 
-Run from the repository root in an OpenFOAM 8 / Python environment with NumPy
+Run from the repository root in an OpenFOAM v2512 / Python environment with NumPy
 and the declared `foamlib` test dependency. These are integration regressions,
 not a trained-model accuracy or speedup benchmark.
 

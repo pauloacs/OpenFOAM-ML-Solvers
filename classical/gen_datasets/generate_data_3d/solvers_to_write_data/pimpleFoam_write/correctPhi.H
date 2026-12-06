@@ -5,8 +5,7 @@ CorrectPhi
     p,
     dimensionedScalar("rAUf", dimTime, 1),
     geometricZeroField(),
-    pimple,
-    true
+    pimple
 );
 
 #include "continuityErrs.H"

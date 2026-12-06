@@ -31,7 +31,7 @@ TRANSPORT_INCS := \
 TRANSPORT_LIBS := \
     -lincompressibleTransportModels \
     -lturbulenceModels \
-    -lincompressibleTransportModels
+    -lincompressibleTurbulenceModels
 
 #else
 /* openfoam.org */

@@ -4,7 +4,7 @@
 
 #include "fvCFD.H"
 #include "singlePhaseTransportModel.H"
-#include "kinematicMomentumTransportModel.H"
+#include "turbulentTransportModel.H"
 #include "pimpleControl.H"
 #include "fvOptions.H"
 #include "localEulerDdtScheme.H"
@@ -22,45 +22,12 @@
 #include <set>
 #include "SurrogateModel.H"
 #include "MLSampling.H"
-#include "Residuals.H"
+#include "../compat/pimpleResidualControl.H"
 
 template<class Type>
-void clearSMStageResiduals(const Foam::polyMesh& mesh)
+void clearSMStageResiduals(Foam::polyMesh& mesh)
 {
-    const Foam::List<Foam::word> fieldNames =
-        Foam::Residuals<Type>::fieldNames(mesh);
-
-    forAll(fieldNames, fieldi)
-    {
-        const_cast
-        <
-            Foam::DynamicList<Foam::SolverPerformance<Type>>&
-        >
-        (
-            Foam::Residuals<Type>::field(mesh, fieldNames[fieldi])
-        ).clear();
-    }
-}
-
-template<class Type>
-Foam::label smResidualCount(const Foam::polyMesh& mesh, const Foam::word& fieldName)
-{
-    return Foam::Residuals<Type>::found(mesh, fieldName)
-        ? Foam::Residuals<Type>::field(mesh, fieldName).size() : 0;
-}
-
-template<class Type>
-Foam::scalar smFirstResidualSince
-(
-    const Foam::polyMesh& mesh,
-    const Foam::word& fieldName,
-    const Foam::label firstSolve
-)
-{
-    if (!Foam::Residuals<Type>::found(mesh, fieldName)) return Foam::GREAT;
-    const auto& residuals = Foam::Residuals<Type>::field(mesh, fieldName);
-    return firstSolve < residuals.size()
-        ? Foam::cmptMax(residuals[firstSolve].initialResidual()) : Foam::GREAT;
+    mesh.data().solverPerformanceDict().clear();
 }
 
 // Macro to bake in source directory at compile time via -DSOLVER_SOURCE_DIR
@@ -83,6 +50,13 @@ int main(int argc, char *argv[])
 
     #include "createTime.H"
     #include "createMesh.H"
+    if (mesh.solutionDict().found("PIMPLE"))
+    {
+        normalizePimpleResidualControl
+        (
+            const_cast<dictionary&>(mesh.solutionDict().subDict("PIMPLE"))
+        );
+    }
     #include "createDyMControls.H"
     #include "createFields.H"
     #include "initContinuityErrs.H"
@@ -967,7 +941,7 @@ int main(int argc, char *argv[])
                 Info<< "  Override: " << iter().keyword() << nl;
             }
 
-            pimple.read();
+            normalizePimpleResidualControl(pimpleDict);
             if
             (
                 pisoAutoMode
@@ -1049,10 +1023,10 @@ int main(int argc, char *argv[])
         autoPtr<surfaceScalarField> smInputPhiStart;
         while (smInputOnlyStage || pimple.loop())
         {
-            const label smFirstUSolve = smResidualCount<vector>(mesh, U.name());
+            scalar smCurrentUResidual = GREAT;
             int counter = 0;
             const bool firstSMInputStage = smInputOnlyStage
-                || (!smInputOnlyStageDone && pimple.firstPimpleIter());
+                || (!smInputOnlyStageDone && pimple.firstIter());
 
             // Store previous time step values once, before the first input predictor.
             if (firstSMInputStage)
@@ -1289,7 +1263,7 @@ int main(int argc, char *argv[])
                         fvVectorMatrix forceUEqn
                         (
                             fvm::ddt(U) + fvm::div(phi, U) + MRF.DDt(U)
-                          + turbulence->divDevSigma(U) == fvOptions(U)
+                          + turbulence->divDevReff(U) == fvOptions(U)
                         );
                         if (smOracleCompatibleIntegration)
                         {
@@ -1338,7 +1312,7 @@ int main(int argc, char *argv[])
                         tmp<fvVectorMatrix> tUEqn
                         (
                             fvm::ddt(U) + fvm::div(phi, U) + MRF.DDt(U)
-                          + turbulence->divDevSigma(U) == fvOptions(U)
+                          + turbulence->divDevReff(U) == fvOptions(U)
                         );
                         fvVectorMatrix& UEqn = tUEqn.ref();
                         if (smOracleCompatibleIntegration)
@@ -1352,6 +1326,7 @@ int main(int argc, char *argv[])
                         fvOptions.constrain(UEqn);
                         const auto pressureCorrectorWallStart =
                             std::chrono::steady_clock::now();
+                        scalar smFirstPressureResidual = GREAT;
                         #include "pEqn.H"
                         stepPEqnWall += std::chrono::duration<scalar>
                         (
@@ -1470,7 +1445,7 @@ int main(int argc, char *argv[])
                             fvm::ddt(U)
                           + fvm::div(phi, U)
                           + MRF.DDt(U)
-                          + turbulence->divDevSigma(U)
+                          + turbulence->divDevReff(U)
                          == fvOptions(U)
                         );
                         fvVectorMatrix& UEqnReconstruct =
@@ -1740,7 +1715,7 @@ int main(int argc, char *argv[])
             scalar smLastPressureResidual = GREAT;
             while (pimple.correct())
             {
-                const label firstPressureSolve = smResidualCount<scalar>(mesh, p.name());
+                scalar smFirstPressureResidual = GREAT;
                 const auto pEqnWallStart = std::chrono::steady_clock::now();
                 #include "pEqn.H"           
                 stepPEqnWall += std::chrono::duration<scalar>
@@ -1748,7 +1723,7 @@ int main(int argc, char *argv[])
                     std::chrono::steady_clock::now() - pEqnWallStart
                 ).count();
                 counter++;
-                smLastPressureResidual = smFirstResidualSince<scalar>(mesh, p.name(), firstPressureSolve);
+                smLastPressureResidual = smFirstPressureResidual;
                 if ((smOracleCompatibleIntegration || pisoAutoMode) && smAdaptivePressureCorrectors
                     && counter >= smMinPressureCorrectors && smLastPressureResidual < smPressureCorrectorTolerance)
                 {
@@ -1771,7 +1746,7 @@ int main(int argc, char *argv[])
             }
             if (smOracleCompatibleIntegration)
             {
-                const scalar currentUResidual = smFirstResidualSince<vector>(mesh, U.name(), smFirstUSolve);
+                const scalar currentUResidual = smCurrentUResidual;
                 if (currentUResidual < smOuterUResidualTolerance && smLastPressureResidual < smOuterPResidualTolerance)
                 {
                     if (!smTurbulenceCorrected)

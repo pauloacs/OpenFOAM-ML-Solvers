@@ -1,66 +1,63 @@
-# Start from the official Ubuntu Bionic (18.04 LTS) image
-FROM ubuntu:20.04
-ENV DEBIAN_FRONTEND=noninteractive
+FROM opencfd/openfoam-default:2512
 
-# Copy repository sources, grouped workflows, and Python packages.
+ENV DEBIAN_FRONTEND=noninteractive \
+    CONDA_DIR=/opt/conda \
+    PATH=/opt/conda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-COPY env_311.yml /usr/bin/environment.yml
-COPY entrypoint_311.sh /usr/bin/entrypoint.sh
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN useradd -ms /bin/bash -u 0 -o user
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake flex bison git \
+        libfftw3-dev libfl-dev libhdf5-openmpi-dev libncurses-dev \
+        libopenmpi-dev libptscotch-dev libreadline-dev libscotch-dev \
+        libxt-dev openmpi-bin wget zlib1g-dev \
+    && apt-get clean
 
-# Install any extra things we might need
-RUN apt-get update \
-        && apt-get install -y \
-                vim \
-                ssh \
-                sudo \
-                nano \
-                locate \
-                wget \
-                software-properties-common ;\
-                rm -rf /var/lib/apt/lists/*
+RUN source /usr/lib/openfoam/openfoam2512/etc/bashrc \
+    && test -f "${FOAM_LIBBIN}/libfiniteVolume.so" \
+    && test -x "${FOAM_APPBIN}/blockMesh"
 
+COPY env_311.yml /tmp/environment.yml
+RUN wget -q https://repo.anaconda.com/miniconda/Miniconda3-py38_4.12.0-Linux-x86_64.sh -O /tmp/miniconda.sh \
+    && bash /tmp/miniconda.sh -b -p "${CONDA_DIR}" \
+    && rm /tmp/miniconda.sh \
+    && conda env create -f /tmp/environment.yml \
+    && rm /tmp/environment.yml \
+    && conda clean -afy \
+    && CC=/usr/bin/mpicc.openmpi MPICC=/usr/bin/mpicc.openmpi \
+        MPILD=/usr/bin/mpicc.openmpi MPI4PY_BUILD_MPICC=/usr/bin/mpicc.openmpi \
+        MPI4PY_BUILD_MPILD=/usr/bin/mpicc.openmpi LDSHARED='/usr/bin/mpicc.openmpi -shared' \
+        "${CONDA_DIR}/envs/python311_solver/bin/pip" install --no-cache-dir --no-binary mpi4py mpi4py==4.1.1 \
+    && /usr/bin/mpirun.openmpi --allow-run-as-root --oversubscribe -n 2 \
+        "${CONDA_DIR}/envs/python311_solver/bin/python" -c \
+        'from mpi4py import MPI; assert MPI.COMM_WORLD.Get_size() == 2; assert "Open MPI" in MPI.Get_library_version()'
 
-# Install OpenFOAM v8 (without ParaView)
-# including configuring for use by user=foam
-# plus an extra environment variable to make OpenMPI play nice
-RUN sh -c "wget -O - http://dl.openfoam.org/gpg.key | apt-key add -" && \
-        add-apt-repository http://dl.openfoam.org/ubuntu && \
-        apt-get update && \
-        apt-get install -y --no-install-recommends openfoam8 && \
-        rm -rf /var/lib/apt/lists/* && \
-        echo "source /opt/openfoam8/etc/bashrc" >> ~user/.bashrc && \
-        echo "export OMPI_MCA_btl_vader_single_copy_mechanism=none" >>  ~user/.bashrc
-
-# Install miniconda
-ENV CONDA_DIR=/opt/conda
-RUN wget https://repo.anaconda.com/miniconda/Miniconda3-py38_4.12.0-Linux-x86_64.sh -O /tmp/miniconda.sh && \
-        /bin/bash /tmp/miniconda.sh -b -p $CONDA_DIR && \
-        rm /tmp/miniconda.sh && \
-        $CONDA_DIR/bin/conda clean -afy
-
-# Creating python virtual environment
-ENV PATH=$CONDA_DIR/bin:$PATH
-RUN conda env create -f /usr/bin/environment.yml
-
-# Install mpi4py compiled against OpenFOAM's MPI (run directly, no conda activate needed)
-RUN $CONDA_DIR/envs/python311_solver/bin/pip uninstall mpi4py -y && \
-    CC=mpicc $CONDA_DIR/envs/python311_solver/bin/pip install --no-cache-dir --no-binary mpi4py mpi4py
-
-# Giving enough permissions to the user
-RUN mkdir -p /home/repo
-
-# Copy repository contents to /home/repo
 COPY . /home/repo
-RUN sed -i 's/\r$//' /usr/bin/entrypoint.sh /home/repo/prep_env311.sh
-RUN rm -rf /home/repo/deprecated/other_solvers_2d /home/repo/build /home/repo/pressure_SM.egg-info
+COPY entrypoint_311.sh /usr/local/bin/dlpisofoam-entrypoint
+RUN sed -i 's/\r$//' /usr/local/bin/dlpisofoam-entrypoint /home/repo/prep_env311.sh \
+    && chmod +x /usr/local/bin/dlpisofoam-entrypoint \
+    && mkdir -p /opt/foam-mpi/bin \
+    && ln -s /usr/bin/mpirun.openmpi /opt/foam-mpi/bin/mpirun \
+    && ln -s /usr/bin/mpiexec.openmpi /opt/foam-mpi/bin/mpiexec \
+    && ln -s /usr/bin/mpicc.openmpi /opt/foam-mpi/bin/mpicc \
+    && /opt/conda/envs/python311_solver/bin/python -m pip install --no-cache-dir '/home/repo[mesh_graph]'
 
-WORKDIR /home/repo/
+RUN source /usr/lib/openfoam/openfoam2512/etc/bashrc \
+    && source /home/repo/prep_env311.sh \
+    && export FOAM_USER_APPBIN="${FOAM_APPBIN}" \
+    && for solver in \
+        classical/source/DLpisoFoam \
+        classical/source/DLpisoFoam_2d \
+        classical/source/DLbuoyantPimpleFoam \
+        auto/source/DLpimpleFoam_auto \
+        auto/source/DLpisoFoam_auto \
+        auto/source/DLbuoyantPimpleFoam_auto \
+        auto/source/DLpimpleFoam_oracle \
+        auto/source/DLpisoFoam_oracle; do \
+        echo "Building ${solver}" \
+        && (cd "/home/repo/${solver}" && wclean && wmake) || exit 1; \
+    done
 
-# set the default container user to foam
-USER user
-RUN echo "source /opt/conda/bin/activate && conda activate python311_solver" >> ~/.bashrc
-
-# The solvers will be installed in the entrypoint when running this image in a container
-ENTRYPOINT ["/usr/bin/entrypoint.sh"]
+WORKDIR /home/repo
+ENTRYPOINT ["/usr/local/bin/dlpisofoam-entrypoint"]
+CMD ["bash"]

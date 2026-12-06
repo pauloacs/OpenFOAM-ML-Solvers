@@ -9,7 +9,7 @@ ifeq (,$(strip $(FOAM_MODULE_LIBBIN)))
 endif
 
 /* Capture absolute source directory at compile time */
-SOLVER_SOURCE_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
+SOLVER_SOURCE_DIR := $(CURDIR)
 
 /* Python */
 PY_INCS := \
@@ -41,7 +41,7 @@ TRANSPORT_INCS := \
 TRANSPORT_LIBS := \
     -lincompressibleTransportModels \
     -lturbulenceModels \
-    -lincompressibleTransportModels
+    -lincompressibleTurbulenceModels
 
 #else
 /* openfoam.org */

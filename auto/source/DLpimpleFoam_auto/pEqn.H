@@ -28,7 +28,7 @@ if (pimple.consistent())
     HbyA -= (rAU - rAtU())*fvc::grad(p);
 }
 
-if (pimple.nCorrPiso() <= 1)
+if (pimple.nCorrPISO() <= 1)
 {
     tUEqn.clear();
 }
@@ -111,6 +111,10 @@ while (pimple.correctNonOrthogonal())
     }
 
     const SolverPerformance<scalar> pSolvePerformance = pEqn.solve();
+    if (smFirstPressureResidual == GREAT)
+    {
+        smFirstPressureResidual = pSolvePerformance.initialResidual();
+    }
     if (smDiagnosticsActiveThisStep && !smFirstGamgResidualCapturedThisStep)
     {
         smFirstGamgInitialResidualThisStep = pSolvePerformance.initialResidual();

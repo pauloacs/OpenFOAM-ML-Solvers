@@ -15,7 +15,7 @@
             )
           : (thermo.incompressible() ? 0.0*dpdt : -dpdt)
         )
-      + thermophysicalTransport->divq(he)
+      - fvm::laplacian(turbulence->alphaEff(), he)
      ==
         rho*(U&g)
       + radiation->Sh(thermo, he)
@@ -26,7 +26,8 @@
 
     fvOptions.constrain(EEqn);
 
-    EEqn.solve();
+    const SolverPerformance<scalar> energySolvePerformance = EEqn.solve();
+    smCurrentEnergyResidual = energySolvePerformance.initialResidual();
 
     fvOptions.correct(he);
 

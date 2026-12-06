@@ -23,13 +23,14 @@ PY_LIBS := \
 /* openfoam.com */
 
 TRANSPORT_INCS := \
-    -I$(LIB_SRC)/transportModels \
+    -I$(LIB_SRC)/transportModels/compressible/lnInclude \
     -I$(LIB_SRC)/TurbulenceModels/turbulenceModels/lnInclude \
     -I$(LIB_SRC)/TurbulenceModels/compressible/lnInclude
 
 TRANSPORT_LIBS := \
     -lturbulenceModels \
-    -lcompressibleTransportModels
+    -lcompressibleTransportModels \
+    -lcompressibleTurbulenceModels
 
 #else
 /* openfoam.org */
@@ -49,8 +50,7 @@ EXE_INC = \
     -I$(WM_PROJECT_DIR)/applications/solvers/compressible/rhoPimpleFoam \
     $(TRANSPORT_INCS) \
     -I$(LIB_SRC)/thermophysicalModels/basic/lnInclude \
-    -I$(LIB_SRC)/radiationModels/lnInclude \
-    -I$(LIB_SRC)/ThermophysicalTransportModels/lnInclude \
+    -I$(LIB_SRC)/thermophysicalModels/radiation/lnInclude \
     -I$(LIB_SRC)/finiteVolume/cfdTools \
     -I$(LIB_SRC)/finiteVolume/lnInclude \
     -I$(LIB_SRC)/meshTools/lnInclude \
@@ -63,7 +63,7 @@ EXE_LIBS = \
     -lradiationModels \
     -lspecie \
     $(TRANSPORT_LIBS) \
-    -lthermophysicalTransportModels \
+    -lthermoTools \
     -lfiniteVolume \
     -ldynamicFvMesh \
     -ltopoChangerFvMesh \

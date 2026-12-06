@@ -27,6 +27,12 @@ jobs:
     
     - name: Build the Docker image
       run: docker build . --file Dockerfile --tag ${{ secrets.DOCKER_USERNAME }}/dlpisofoam:${{ steps.tag.outputs.TAG }}
+
+    - name: Smoke test the image
+      run: bash tests/docker-smoke.sh ${{ secrets.DOCKER_USERNAME }}/dlpisofoam:${{ steps.tag.outputs.TAG }}
+
+    - name: Run OpenFOAM integration tests
+      run: bash tests/openfoam-integration.sh ${{ secrets.DOCKER_USERNAME }}/dlpisofoam:${{ steps.tag.outputs.TAG }}
     
     - name: Push to Docker Hub
       run: docker push ${{ secrets.DOCKER_USERNAME }}/dlpisofoam:${{ steps.tag.outputs.TAG }}

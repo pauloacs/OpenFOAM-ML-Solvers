@@ -41,9 +41,9 @@ volVectorField U
 #include "compressibleCreatePhi.H"
 
 Info<< "Creating turbulence model\n" << endl;
-autoPtr<compressible::momentumTransportModel> turbulence
+autoPtr<compressible::turbulenceModel> turbulence
 (
-    compressible::momentumTransportModel::New
+    compressible::turbulenceModel::New
     (
         rho,
         U,
@@ -51,13 +51,6 @@ autoPtr<compressible::momentumTransportModel> turbulence
         thermo
     )
 );
-
-Info<< "Creating thermophysical transport model\n" << endl;
-autoPtr<fluidThermophysicalTransportModel> thermophysicalTransport
-(
-    fluidThermophysicalTransportModel::New(turbulence(), thermo)
-);
-
 
 #include "readGravitationalAcceleration.H"
 #include "readhRef.H"
@@ -85,10 +78,9 @@ p_rgh = p - rho*gh - pRef;
 pressureControl pressureControl
 (
     p,
-    p_rgh,
     rho,
     pimple.dict(),
-    thermo.incompressible()
+    false
 );
 
 mesh.setFluxRequired(p_rgh.name());

@@ -37,8 +37,7 @@ Description
 #include "fvCFD.H"
 #include "dynamicFvMesh.H"
 #include "fluidThermo.H"
-#include "fluidThermoMomentumTransportModel.H"
-#include "fluidThermophysicalTransportModel.H"
+#include "turbulentFluidThermoModel.H"
 #include "radiationModel.H"
 #include "pimpleControl.H"
 #include "pressureControl.H"
@@ -46,6 +45,7 @@ Description
 #include "CorrectPhi.H"
 #include "localEulerDdtScheme.H"
 #include "fvcSmooth.H"
+#include "../../../../../auto/source/compat/pimpleResidualControl.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -56,6 +56,13 @@ int main(int argc, char *argv[])
     #include "setRootCaseLists.H"
     #include "createTime.H"
     #include "createDynamicFvMesh.H"
+    if (mesh.solutionDict().found("PIMPLE"))
+    {
+        normalizePimpleResidualControl
+        (
+            const_cast<dictionary&>(mesh.solutionDict().subDict("PIMPLE"))
+        );
+    }
     #include "createDyMControls.H"
     #include "initContinuityErrs.H"
     #include "createFields.H"
@@ -74,7 +81,7 @@ int main(int argc, char *argv[])
 
     Info<< "\nStarting time loop\n" << endl;
 
-    while (pimple.run(runTime))
+    while (runTime.run())
     {
         #include "readDyMControls.H"
 
@@ -84,11 +91,11 @@ int main(int argc, char *argv[])
         autoPtr<volScalarField> divrhoU;
         if (correctPhi)
         {
-            divrhoU = new volScalarField
+            divrhoU.reset(new volScalarField
             (
                 "divrhoU",
                 fvc::div(fvc::absolute(phi, rho, U))
-            );
+            ));
         }
 
         if (LTS)
@@ -108,7 +115,7 @@ int main(int argc, char *argv[])
         // --- Pressure-velocity PIMPLE corrector loop
         while (pimple.loop())
         {
-            if (pimple.firstPimpleIter() || moveMeshOuterCorrectors)
+            if (pimple.firstIter() || moveMeshOuterCorrectors)
             {
                 // Store previous time values
                 delta_U_prev = delta_U;
@@ -119,7 +126,7 @@ int main(int argc, char *argv[])
                 autoPtr<volVectorField> rhoU;
                 if (rhoUf.valid())
                 {
-                    rhoU = new volVectorField("rhoU", rho*U);
+                    rhoU.reset(new volVectorField("rhoU", rho*U));
                 }
 
                 // Do any mesh changes
@@ -151,7 +158,7 @@ int main(int argc, char *argv[])
                 }
             }
 
-            if (pimple.firstPimpleIter() && !pimple.simpleRho())
+            if (pimple.firstIter() && !pimple.SIMPLErho())
             {
                 #include "rhoEqn.H"
             }
@@ -168,7 +175,6 @@ int main(int argc, char *argv[])
             if (pimple.turbCorr())
             {
                 turbulence->correct();
-                thermophysicalTransport->correct();
             }
 
         }

@@ -36,32 +36,28 @@
 
 #include "fvCFD.H"
 #include "singlePhaseTransportModel.H"
-#include "kinematicMomentumTransportModel.H"
+#include "turbulentTransportModel.H"
 #include "pimpleControl.H"
 #include "fvOptions.H"
 #include "fvcSmooth.H"
 #include "OracleGrid.H"
 #include "OracleGraph.H"
-#include "Residuals.H"
+#include "../compat/pimpleResidualControl.H"
 
 #include <chrono>
 
 template<class Type>
-void clearOracleTwinResiduals(const Foam::polyMesh& mesh)
+Foam::DynamicList<Foam::SolverPerformance<Type>>& oracleTwinResiduals()
 {
-    const Foam::List<Foam::word> fieldNames =
-        Foam::Residuals<Type>::fieldNames(mesh);
+    static Foam::DynamicList<Foam::SolverPerformance<Type>> residuals;
+    return residuals;
+}
 
-    forAll(fieldNames, fieldi)
-    {
-        const_cast
-        <
-            Foam::DynamicList<Foam::SolverPerformance<Type>>&
-        >
-        (
-            Foam::Residuals<Type>::field(mesh, fieldNames[fieldi])
-        ).clear();
-    }
+template<class Type>
+void clearOracleTwinResiduals(Foam::polyMesh& mesh)
+{
+    oracleTwinResiduals<Type>().clear();
+    mesh.data().solverPerformanceDict().clear();
 }
 
 template<class Type>
@@ -71,9 +67,16 @@ Foam::label oracleTwinResidualCount
     const Foam::word& fieldName
 )
 {
-    return Foam::Residuals<Type>::found(mesh, fieldName)
-        ? Foam::Residuals<Type>::field(mesh, fieldName).size()
-        : 0;
+    const auto& residuals = oracleTwinResiduals<Type>();
+    Foam::label count = 0;
+    for (const auto& residual : residuals)
+    {
+        if (residual.fieldName() == fieldName)
+        {
+            ++count;
+        }
+    }
+    return count;
 }
 
 template<class Type>
@@ -84,12 +87,16 @@ Foam::scalar oracleTwinFirstResidualSince
     const Foam::label firstSolve
 )
 {
-    const Foam::DynamicList<Foam::SolverPerformance<Type>>& residuals =
-        Foam::Residuals<Type>::field(mesh, fieldName);
-
-    return firstSolve < residuals.size()
-        ? Foam::cmptMax(residuals[firstSolve].initialResidual())
-        : Foam::GREAT;
+    const auto& residuals = oracleTwinResiduals<Type>();
+    Foam::label count = 0;
+    for (const auto& residual : residuals)
+    {
+        if (residual.fieldName() == fieldName && count++ == firstSolve)
+        {
+            return Foam::cmptMax(residual.initialResidual());
+        }
+    }
+    return Foam::GREAT;
 }
 
 // Apply the existing scalar oracle-grid round trip component-by-component
@@ -140,6 +147,13 @@ int main(int argc, char *argv[])
     #include "setRootCaseLists.H"
     #include "createTime.H"
     #include "createMesh.H"
+    if (mesh.solutionDict().found("PIMPLE"))
+    {
+        normalizePimpleResidualControl
+        (
+            const_cast<dictionary&>(mesh.solutionDict().subDict("PIMPLE"))
+        );
+    }
     #include "createFields.H"
     #include "initContinuityErrs.H"
     #include "createTimeControls.H"
@@ -461,9 +475,9 @@ int main(int argc, char *argv[])
     const dictionary& pimpleResidualControl = mesh.solutionDict()
         .subDict("PIMPLE").subDict("residualControl");
     const scalar outerUResidualTolerance =
-        readScalar(pimpleResidualControl.lookup("U"));
+        pimpleResidualControl.subDict("U").get<scalar>("tolerance");
     const scalar outerPResidualTolerance =
-        readScalar(pimpleResidualControl.lookup("p"));
+        pimpleResidualControl.subDict("p").get<scalar>("tolerance");
 
     // Allow early termination of the inner PISO pressure-corrector loop.
     // The residual is the initial residual of the first pressure solve in
@@ -1822,7 +1836,7 @@ int main(int argc, char *argv[])
 
                 if
                 (
-                    pimple.firstPimpleIter()
+                    pimple.firstIter()
                  &&
                     (
                         oracleIntegrationMode
@@ -1848,7 +1862,7 @@ int main(int argc, char *argv[])
                     std::chrono::steady_clock::now() - uEqnWallStart
                 ).count();
 
-                if (pimple.firstPimpleIter() && !oracleGuessInjected)
+                if (pimple.firstIter() && !oracleGuessInjected)
                 {
                     const volScalarField dpSM(pOracleGuess - p_prevTime);
                     p = pOracleGuess;
