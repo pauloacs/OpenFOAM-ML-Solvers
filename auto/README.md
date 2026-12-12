@@ -44,7 +44,7 @@ case configurations. Run the reproducible tutorial and restart checks with
 - `source/DLbuoyantPimpleFoam_auto/`: buoyant, heat-transfer AUTO solver.
 - `source/DLpimpleFoam_oracle/`: oracle diagnostic solver.
 - `source/DLpisoFoam_oracle/`: PISO oracle build using the shared oracle implementation.
-- `packages/`: `pressure_SM_gridded_shift` and `pressure_SM_mesh_graph` source.
+- `packages/`: gridded, mesh-graph, pointwise NN and patchwise surrogate source.
 
 See [source/README.md](source/README.md) for executable ownership, shared oracle
 code, PISO/PIMPLE sequencing, and graph-transfer controls. The
@@ -149,6 +149,107 @@ Run from the repository root in an OpenFOAM v2512 / Python environment with NumP
 and the declared `foamlib` test dependency. These are integration regressions,
 not a trained-model accuracy or speedup benchmark.
 
+## Pointwise NN Surrogate
+
+`pressure_SM_pointwise_nn` is a cell-local MLP (11 inputs, two hidden layers)
+for `DLpimpleFoam_auto` with `smSamplePreviousPressure`/`smSampleCellCount`
+captures. It predicts `ddp` and total `dU`, blends them with fixed weights fitted
+on held-out frames, smooths the pressure correction and total `dU` over native
+mesh faces, and can gate both by a four-ring velocity-activity mask. Select it
+with `training_backend = 'pointwise_nn'`; see
+[python_module.example.py](packages/pressure_SM_pointwise_nn/python_module.example.py)
+for all options. It requires a serial case, an incompressible solver and
+`constant/polyMesh` in the case directory.
+
+Training is an offline command that uses the last `--validation-frames` +
+`--diagnostic-frames` sampled frames (default 10 + 10) for blend-weight fitting
+and holdout metrics, and writes `model.npz` and `model.json`. Use
+`python -m pressure_SM_pointwise_nn._3D.training --data-file ML_data/data.h5`
+from the solver environment, for example:
+
+```bash
+python -m pressure_SM_pointwise_nn._3D.training \
+  --data-file ML_data/data.h5 --output model.npz
+```
+
+The model is then loaded with `train = False`.
+The built-in solver trainer rejects sampled captures, while full-field captures
+do not include the sampled-cell metadata required by this trainer; do not set
+`train = True` for this backend. For the same data, model files and settings,
+its fit and inference are bit-identical to the v2512 study's frozen-benchmark
+code. This is a code-equivalence check, not a new accuracy or speedup result.
+
+## Patchwise Surrogates
+
+`pressure_SM_patchwise` provides stitched MLP and GNN decoders. Each cell belongs
+to exactly one patch, so it receives one prediction; the GNN also aggregates
+one-ring messages at each patch anchor. The overlapping `group_mlp` and
+`group_gnn` modes average one proposal from the cell and each face neighbor.
+They are available for comparison but perform more proposal work. The current
+study favors the lightweight pointwise MLP and stitched GNN; this is not a
+guarantee of acceleration or accuracy for another mesh or flow.
+
+Install the extra dependencies with `pip install -e '.[patchwise]'`. The
+pointwise alternative is unchanged and can use `pip install -e '.[pointwise_nn]'`.
+Patchwise inference is serial and requires the incompressible `ddp`/total-`dU`
+interface and the same native mesh used for training. Use
+[python_module.example.py](packages/pressure_SM_patchwise/python_module.example.py)
+as the case module and set `patch_model` to `stitched_gnn`, `stitched_mlp`,
+`group_gnn`, or `group_mlp`. Model weights are not shipped with the repository.
+
+The stitched trainer requires labels and input features for every owned patch
+cell and every anchor's one-ring neighbors. Pointwise subsamples alone do not
+contain those values. Capture full fields with `smSampleCellCount 0`,
+`smSamplePreviousPressure true`, and the example's input/output flags; keep
+`burstSteps` larger than the capture run to prevent premature AUTO training.
+The selected fields must include `dUStar`, `dUCorrPrev`, `gradDpPrev`,
+`dpPrev`, `ddpPrev`, `ddp`, and either `ddUCorr` or total `dU`. Full-field
+capture can be expensive in storage and I/O.
+
+Prepare the compact patch capture and train a fit, using matching ordering and
+radius throughout. Choose a candidate count no larger than the number of patch
+anchors on the mesh, and a training patch count no larger than that candidate
+count. The output directory and fit must not already exist:
+
+```bash
+python -m pressure_SM_patchwise._3D.capture --data-file ML_data/data.h5 \
+  --case . --output-dir patch_capture --patches 1536
+python -m pressure_SM_patchwise._3D.training --capture patch_capture/stencils.h5 \
+  --manifest patch_capture/capture.json --graph patch_capture/mesh_graph.npz \
+  --output patch_fit.npz --kind stitched_gnn --patches 256
+```
+
+The last ten frames are validation frames by default, not an independent
+test. Select frame windows and evaluate on a later or independent case before
+using the fit for conclusions. The trainer checks capture and graph hashes;
+its training procedure is not a claim of exact equivalence to every experiment
+fit. Pre-existing experiment fits with the same 11-input format can also be
+exported. Supply the actual partition ordering and radius used during fitting:
+
+```bash
+python -m pressure_SM_patchwise._3D.export --fit patch_fit.npz --base model.npz \
+  --graph patch_capture/mesh_graph.npz --output patch_model.npz --ordering shuffled
+```
+
+`model.npz` is a separately trained pointwise model on the same mesh; its fixed
+blend weights are reused. Put the exact graph file and exported model at the
+paths in the case module. Export accepts compatible overlapping group fits too,
+but the trainer above only trains stitched models. Training-time patch ordering
+and radius must not be changed at inference. Mesh topology, coordinates, and
+the graph file hash are checked at initialization.
+
+The compact-capture workflow computes five quiet-signal RMS scales using only
+training frames. When present, inference skips sufficiently quiet cells before
+prediction and applies the fallback during smoothing; it requires
+`activity_field = 'dUStar'`. Set `patch_quiet_scales = None` to disable this,
+or provide five positive scales explicitly with `patch_quiet_threshold` (default
+0.1). Experiment fits without these scales run all cells unless configured.
+These are offline fits; `train=True` / automatic updates are not implemented
+for patchwise models. `tests/openfoam-patchwise.sh` exercises full-field capture,
+compact preparation, a short training run, export, and solver inference on a
+small case with synthetic blend weights. It is not a production accuracy or
+speed benchmark.
+
 ## Adaptive Graph Coarsening
 
 Graph coarsening can keep finer aggregates inside user-defined flow regions
@@ -221,6 +322,32 @@ loop. The [PISO tutorial](tutorials/DLpisoFoam_auto/graph_shift/pressure_only)
 provides a complete pressure-only example. Joint graph models can also return
 velocity increments, but require a model trained for that output.
 
+For `DLpisoFoam_auto` in `ddp` mode, `smPisoPreviousPressure true;` keeps the
+previous pressure in the momentum predictor, without changing the extrapolated
+pressure baseline used by the surrogate after that predictor.
+`smPisoCoupledCheck true;` adds two acceptance checks to adaptive pressure
+correction: the L1 norm of the reassembled, unrelaxed momentum residual on the
+corrected fields, divided by `sum(V*|U|)/deltaT`, and the volume-weighted mean
+absolute flux divergence multiplied by `deltaT`. The check assembles but does
+not solve another momentum equation. `smPisoMomentumTolerance` defaults to
+`1e-4` and `smPisoContinuityTolerance` to `1e-6`. Every completed step logs all
+three residuals with their tolerances; failing to meet them at the pressure
+corrector cap stops the run before sampling or writing that step. Both PISO
+switches default to `false`.
+
+`smPisoPressureGuess` defaults to `off`. In pressure-only PISO inference with
+`smPisoPreviousPressure true`, select `previous`, `extrapolation`, or `neural`
+to vary only the internal pressure initial guess after assembly and reference
+anchoring of the first pressure linear system. This leaves the momentum
+predictor, flux, and first pressure-system assembly unchanged. For comparisons,
+use at least two inner correctors so the first solve's changed initial residual
+cannot itself trigger timestep acceptance. `smPisoGuessAudit true` logs the
+first assembled equation's residual before changing the guess for smoke checks.
+In `neural` mode, `smPisoGuessProject true` optionally scales the injected
+correction toward extrapolation to minimize the L2 residual of that assembled
+system. It evaluates two residuals, performs no extra linear solves, and does
+not alter the subsequent PISO correctors or acceptance checks.
+
 ## Graph Slice Images
 
 With `plot_training=True`, mesh-graph training exports every sample in the
@@ -273,3 +400,23 @@ but uses one momentum predictor followed by inner PISO pressure corrections.
 The AUTO case's `python_module.py` selects the model and features;
 `system/MLSamplingDict` controls sampling, training, and activation. Start with
 the [tutorial index](../tutorials/README.md) and [repository setup guide](../README.md).
+
+For `DLpimpleFoam_auto` capture studies, `smSamplePreviousPressure true;` in
+`MLSamplingDict` uses the previous timestep's pressure for the first momentum
+predictor instead of extrapolated pressure. It defaults to `false` and requires
+`train = True` in `python_module.py`; it is not an inference-mode option.
+For serial offline captures with explicitly selected fields,
+`smSampleCellCount` selects that many cells per snapshot without replacement
+(default `0` writes full fields), and `smSampleCellSeed` controls the
+reproducible draw (default `1284`). Sampled files include cell indices, full
+mesh pressure means, and native face connectivity. Sampled captures cannot be
+used by the built-in in-run trainer: set `burstSteps` larger than the number of
+captured frames and train offline.
+
+For offline PIMPLE inference, `smInferenceStartTime` delays model activation
+until the end of the first timestep at or after the configured simulation
+time (default `0`). `smPostUEqnExtrapolation true;` uses the previous pressure
+for the first momentum predictor once the surrogate is active, then applies
+the extrapolation and predicted residual after that predictor. This option
+requires a `ddp` inference model, the input predictor state, post-injection
+reconstruction, and oracle-compatible integration; it defaults to `false`.

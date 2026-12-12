@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <type_traits>
 #include <map>
 #include <set>
 #include "SurrogateModel.H"
@@ -412,6 +413,31 @@ int main(int argc, char *argv[])
     int retrainInterval       = mlDict.lookupOrDefault<int>("retrainInterval",       20);
     int windowFrames          = mlDict.lookupOrDefault<int>("windowFrames",           30);
     int waitBeforeResampling  = mlDict.lookupOrDefault<int>("waitBeforeResampling",    0);
+    const int sampleCellCount = mlDict.lookupOrDefault<int>("smSampleCellCount", 0);
+    const int sampleCellSeed = mlDict.lookupOrDefault<int>("smSampleCellSeed", 1284);
+    if (sampleCellSeed < 0)
+    {
+        FatalErrorInFunction << "smSampleCellSeed must be nonnegative." << exit(FatalError);
+    }
+    const bool smSamplePreviousPressure =
+        mlDict.lookupOrDefault<bool>("smSamplePreviousPressure", false);
+    const scalar smInferenceStartTime =
+        mlDict.lookupOrDefault<scalar>("smInferenceStartTime", 0);
+    const bool smPostUEqnExtrapolation =
+        mlDict.lookupOrDefault<bool>("smPostUEqnExtrapolation", false);
+    if (!std::isfinite(smInferenceStartTime))
+    {
+        FatalErrorInFunction << "smInferenceStartTime must be finite." << exit(FatalError);
+    }
+    if (smSamplePreviousPressure && !train)
+    {
+        FatalErrorInFunction << "smSamplePreviousPressure requires train=True."
+            << exit(FatalError);
+    }
+    if (smSamplePreviousPressure)
+    {
+        Info<< "[FLOW STUDY] previous-pressure sampling predictor" << nl;
+    }
     Switch applySMPressureConsistencyCorrection =
         mlDict.lookupOrDefault<Switch>("applySMPressureConsistencyCorrection", true);
     Switch applySMPredictedUCorrection =
@@ -475,6 +501,20 @@ int main(int argc, char *argv[])
     const bool smAdaptivePressureCorrectors = mlDict.lookupOrDefault<bool>("smAdaptivePressureCorrectors", true);
     const label smMinPressureCorrectors = mlDict.lookupOrDefault<label>("smMinPressureCorrectors", 1);
     const scalar smPressureCorrectorTolerance = mlDict.lookupOrDefault<scalar>("smPressureCorrectorTolerance", 1e-5);
+    const bool smPisoPreviousPressure =
+        mlDict.lookupOrDefault<bool>("smPisoPreviousPressure", false);
+    const bool smPisoCoupledCheck =
+        mlDict.lookupOrDefault<bool>("smPisoCoupledCheck", false);
+    const word smPisoPressureGuess =
+        mlDict.lookupOrDefault<word>("smPisoPressureGuess", "off");
+    const bool smPisoGuessAudit =
+        mlDict.lookupOrDefault<bool>("smPisoGuessAudit", false);
+    const bool smPisoGuessProject =
+        mlDict.lookupOrDefault<bool>("smPisoGuessProject", false);
+    const scalar smPisoMomentumTolerance =
+        mlDict.lookupOrDefault<scalar>("smPisoMomentumTolerance", 1e-4);
+    const scalar smPisoContinuityTolerance =
+        mlDict.lookupOrDefault<scalar>("smPisoContinuityTolerance", 1e-6);
     Switch smUseInputPredictorState =
         mlDict.lookupOrDefault<Switch>("smUseInputPredictorState", true);
     Switch smUseVelocityExtrapolation =
@@ -512,6 +552,20 @@ int main(int argc, char *argv[])
 
     if
     (
+        smPostUEqnExtrapolation
+     && (train || pisoAutoMode || predictDP || ddpFullCoarsePrediction
+         || !smUseInputPredictorState || !postSMInjectionReconstruction
+         || !smOracleCompatibleIntegration)
+    )
+    {
+        FatalErrorInFunction
+            << "smPostUEqnExtrapolation requires a PIMPLE ddp inference predictor "
+            << "with post-injection reconstruction and oracle-compatible integration."
+            << exit(FatalError);
+    }
+
+    if
+    (
         pisoAutoMode
      &&
         (
@@ -538,6 +592,45 @@ int main(int argc, char *argv[])
         applySMPressureConsistencyCorrection = false;
         Info<< "[SM PISO AUTO] one predictor UEqn, direct surrogate injection, "
             << "then PISO pressure correctors; no post-injection momentum solve." << nl;
+    }
+
+    if
+    (
+        (smPisoGuessAudit && smPisoPressureGuess == "off")
+     || (smPisoGuessProject && smPisoPressureGuess != "neural")
+     || (smPisoPressureGuess != "off"
+        && (!pisoAutoMode || train || !smPisoPreviousPressure || predictDUOutput
+         || predictDDUCorrOutput || smUseVelocityExtrapolation
+         || (smPisoPressureGuess != "previous" && smPisoPressureGuess != "extrapolation"
+          && smPisoPressureGuess != "neural")))
+    )
+    {
+        FatalErrorInFunction
+            << "smPisoPressureGuess must be off, previous, extrapolation or neural. "
+            << "Enabled modes require pressure-only PISO inference with "
+            << "smPisoPreviousPressure and no velocity extrapolation. "
+            << "smPisoGuessProject requires neural mode."
+            << exit(FatalError);
+    }
+
+    if
+    (
+        ((smPisoPreviousPressure || smPisoCoupledCheck) && !pisoAutoMode)
+     || (smPisoPreviousPressure && predictDP)
+     || (smPisoCoupledCheck
+        && (LTS || !smAdaptivePressureCorrectors
+         || smMinPressureCorrectors < 1
+         || smMinPressureCorrectors > pimpleSolverDict.lookupOrDefault<label>("nCorrectors", 1)
+         || !std::isfinite(smPressureCorrectorTolerance) || smPressureCorrectorTolerance <= 0
+         || !std::isfinite(smPisoMomentumTolerance) || smPisoMomentumTolerance <= 0
+         || !std::isfinite(smPisoContinuityTolerance) || smPisoContinuityTolerance <= 0))
+    )
+    {
+        FatalErrorInFunction
+            << "PISO previous pressure requires ddp mode. The PISO coupled check "
+            << "requires global timesteps, adaptive pressure correctors, a valid "
+            << "corrector range and positive finite tolerances."
+            << exit(FatalError);
     }
 
     if (smOracleCompatibleIntegration
@@ -771,7 +864,7 @@ int main(int argc, char *argv[])
         train,
         warmUpSteps, burstSteps, burstInterval, regularInterval, retrainInterval, windowFrames,
         waitBeforeResampling,
-        sampleFields
+        sampleFields, sampleCellCount, static_cast<unsigned int>(sampleCellSeed)
     );
 
     // SM diagnostics snapshots and cumulative improvement statistics.
@@ -976,6 +1069,56 @@ int main(int argc, char *argv[])
     }
     bool smHaveVelocityHistory = false;
     scalar smPreviousCompletedDeltaT = 0.0;
+    const bool smWriteRestartHistory =
+        mlDict.lookupOrDefault<Switch>("smWriteRestartHistory", false);
+    const bool smReadRestartHistory =
+        mlDict.lookupOrDefault<Switch>("smReadRestartHistory", false);
+    auto restartHistory = [&](auto& field)
+    {
+        if (smReadRestartHistory)
+        {
+            using Field = std::decay_t<decltype(field)>;
+            const Field saved
+            (
+                IOobject
+                (
+                    field.name(), runTime.timeName(), mesh,
+                    IOobject::MUST_READ, IOobject::NO_WRITE, false
+                ),
+                mesh
+            );
+            field == saved;
+        }
+        if (smWriteRestartHistory)
+        {
+            field.writeOpt(IOobject::AUTO_WRITE);
+        }
+    };
+    if (smReadRestartHistory || smWriteRestartHistory)
+    {
+        restartHistory(dp);
+        restartHistory(ddp);
+        restartHistory(grad_dp);
+        restartHistory(dUStar);
+        restartHistory(ddUStar);
+        restartHistory(dUCorr);
+        restartHistory(ddUCorr);
+    }
+    if (smReadRestartHistory)
+    {
+        U.oldTime();
+        phi.oldTime();
+        smHaveVelocityHistory = true;
+        smPreviousCompletedDeltaT = runTime.deltaTValue();
+        if (!train && runTime.value() >= smInferenceStartTime)
+        {
+            surrogate.init();
+            surrogateActive = true;
+            applyPimpleSMOverrides();
+        }
+        Info<< "[SM RESTART] restored completed-step history; active="
+            << surrogateActive << " CPU=" << runTime.elapsedCpuTime() << nl;
+    }
     while (runTime.loop())
     {
         // Refresh run-time adjustable timestep controls from controlDict.
@@ -1089,7 +1232,9 @@ int main(int argc, char *argv[])
                     pExtrap = p_prev + dpPrev;
                 }
                 pSM = pExtrap;
-                p = pExtrap;
+                p = (smSamplePreviousPressure || smPisoPreviousPressure
+                     || (smPostUEqnExtrapolation && surrogateActive))
+                    ? p_prev : pExtrap;
                 UStarPrev = U;
             }
 
@@ -1180,7 +1325,8 @@ int main(int argc, char *argv[])
 
             }
 
-            if (firstSMInputStage && surrogateActive)
+            if (firstSMInputStage && surrogateActive
+                && (smPisoPressureGuess == "off" || smPisoPressureGuess == "neural"))
             {
                 struct timespec tw1, tw2;
                 double posix_wall;
@@ -1207,7 +1353,10 @@ int main(int argc, char *argv[])
                 }
             
                 pSM = p_prev + dpML;
-                p = pSM;
+                if (smPisoPressureGuess == "off")
+                {
+                    p = pSM;
+                }
                 if (predictDUOutput || (smUseVelocityExtrapolation && smVelocityExtrapolationAlpha > 0 && smHaveVelocityHistory))
                 {
                     volVectorField smAppliedVelocityIncrement
@@ -1251,7 +1400,7 @@ int main(int argc, char *argv[])
                         << gMax(mag(jointDUSM.primitiveField())) << nl;
                 }
 
-                smDiagnosticsActiveThisStep = true;
+                smDiagnosticsActiveThisStep = smPisoPressureGuess == "off";
 
                 if (postSMInjectionReconstruction)
                 {
@@ -1724,8 +1873,50 @@ int main(int argc, char *argv[])
                 ).count();
                 counter++;
                 smLastPressureResidual = smFirstPressureResidual;
-                if ((smOracleCompatibleIntegration || pisoAutoMode) && smAdaptivePressureCorrectors
-                    && counter >= smMinPressureCorrectors && smLastPressureResidual < smPressureCorrectorTolerance)
+                const bool pressureSatisfied = smAdaptivePressureCorrectors
+                    && counter >= smMinPressureCorrectors
+                    && smLastPressureResidual < smPressureCorrectorTolerance;
+                if (smPisoCoupledCheck)
+                {
+                    if (pressureSatisfied || counter == pimple.nCorrPISO())
+                    {
+                        // Audit the completed state with its corrected U, p and phi.
+                        // Do not solve this reassembled, unrelaxed momentum equation.
+                        fvVectorMatrix momentum
+                        (
+                            fvm::ddt(U) + fvm::div(phi, U) + MRF.DDt(U)
+                          + turbulence->divDevReff(U) == fvOptions(U) - fvc::grad(p)
+                        );
+                        fvOptions.constrain(momentum);
+                        const scalar dt = runTime.deltaTValue();
+                        const scalar momentumScale = gSum(mesh.V()*mag(U.primitiveField()))/dt;
+                        const scalar momentumDefect = gSum(mag(momentum.residual()()))
+                            /max(momentumScale, VSMALL);
+                        const scalar continuityDefect = dt
+                            *gSum(mesh.V()*mag(fvc::div(phi)().primitiveField()))/gSum(mesh.V());
+                        const bool satisfied = pressureSatisfied
+                            && std::isfinite(smLastPressureResidual) && smLastPressureResidual >= 0
+                            && std::isfinite(momentumDefect) && momentumDefect < smPisoMomentumTolerance
+                            && std::isfinite(continuityDefect) && continuityDefect < smPisoContinuityTolerance;
+                        if (satisfied || counter == pimple.nCorrPISO())
+                        {
+                            Info<< "[SM PISO COUPLED] satisfied=" << satisfied
+                                << " correctors=" << counter
+                                << " p=" << smLastPressureResidual << " pTol=" << smPressureCorrectorTolerance
+                                << " momentum=" << momentumDefect << " momentumTol=" << smPisoMomentumTolerance
+                                << " continuity=" << continuityDefect << " continuityTol=" << smPisoContinuityTolerance
+                                << nl;
+                            if (!satisfied)
+                            {
+                                FatalErrorInFunction
+                                    << "PISO reached the corrector cap without meeting the coupled criteria."
+                                    << exit(FatalError);
+                            }
+                            break;
+                        }
+                    }
+                }
+                else if ((smOracleCompatibleIntegration || pisoAutoMode) && pressureSatisfied)
                 {
                     break;
                 }
@@ -1816,7 +2007,7 @@ int main(int argc, char *argv[])
         int retrainStatus = dataSampler.update();
         
         // Initialize surrogate on first timestep if train=False (no training, just inference)
-        if (!train && !surrogateActive)
+        if (!train && !surrogateActive && runTime.value() >= smInferenceStartTime)
         {
             Info<< "Initializing DL Surrogate Model (inference mode, train=False)." << nl;
             surrogate.init();

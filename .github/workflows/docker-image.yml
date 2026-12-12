@@ -33,7 +33,7 @@ jobs:
 
     - name: Run OpenFOAM integration tests
       run: bash tests/openfoam-integration.sh ${{ secrets.DOCKER_USERNAME }}/dlpisofoam:${{ steps.tag.outputs.TAG }}
-    
+
     - name: Push to Docker Hub
       run: docker push ${{ secrets.DOCKER_USERNAME }}/dlpisofoam:${{ steps.tag.outputs.TAG }}
     

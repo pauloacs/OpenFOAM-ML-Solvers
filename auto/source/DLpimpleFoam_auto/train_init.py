@@ -13,6 +13,8 @@ from python_module import __dict__ as case_config
 backend = case_config.get('training_backend', 'lattice')
 if backend == 'mesh_graph':
     from pressure_SM_mesh_graph._3D.training import main
+elif backend == 'pointwise_nn':
+    from pressure_SM_pointwise_nn._3D.training import main
 elif backend == 'lattice':
     from pressure_SM_gridded_shift._3D.auto_CFD.train_init import main
 else:

@@ -1,7 +1,10 @@
 #include "MLSampling.H"
 #include "POSIX.H"
 #include <hdf5.h>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <unordered_set>
 #include <vector>
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -68,7 +71,9 @@ DataSampler::DataSampler
     int retrainInterval,
     int windowFrames,
     int waitBeforeResampling,
-    const std::set<std::string>& selectedFields
+    const std::set<std::string>& selectedFields,
+    int sampleCellCount,
+    unsigned int sampleCellSeed
 )
 :   train_(train),
     warmUpSteps_(warmUpSteps),
@@ -78,6 +83,7 @@ DataSampler::DataSampler
     retrainInterval_(retrainInterval),
     windowFrames_(windowFrames),
     waitBeforeResampling_(waitBeforeResampling),
+    sampleCellCount_(sampleCellCount),
     timeStep_(0),
     sampleCount_(0),
     samplesSinceRetrain_(0),
@@ -86,6 +92,7 @@ DataSampler::DataSampler
     coordinatesWritten_(false),
     masterFile_(-1),
     selectedFields_(selectedFields),
+    sampleCellRng_(sampleCellSeed),
     mesh_(mesh),
     U_(U),
     dUStar_(dUStar),
@@ -117,7 +124,20 @@ DataSampler::DataSampler
     divRAUGradpPrev_ML_(divRAUGradpPrev_ML),
     dataDir_(dataDir),
     sourceDir_(sourceDir)
-{}
+{
+    if
+    (
+        sampleCellCount_ < 0 || sampleCellCount_ > mesh_.nCells()
+        || (sampleCellCount_ > 0 && (!train_ || selectedFields_.empty()
+                                     || Foam::Pstream::parRun()))
+    )
+    {
+        FatalErrorInFunction
+            << "smSampleCellCount must be between zero and the cell count; "
+            << "sampled capture requires serial training with selected fields."
+            << Foam::exit(Foam::FatalError);
+    }
+}
 
 
 DataSampler::~DataSampler()
@@ -263,6 +283,36 @@ void DataSampler::writeCoordinatesAndBoundaries()
     hsize_t boundsDims[] = {2, 3};
     writeGeometry("/cell_volumes", 1, volumeDims, cellVolumes.data());
     writeGeometry("/mesh_bounds", 2, boundsDims, bounds);
+
+    if (sampleCellCount_ > 0)
+    {
+        auto writeMeshLabels = [&](const char* name, const Foam::labelList& labels)
+        {
+            std::vector<long long> values(labels.size());
+            forAll(labels, labeli)
+            {
+                values[labeli] = static_cast<long long>(labels[labeli]);
+            }
+            const hsize_t dims[] = {static_cast<hsize_t>(values.size())};
+            hid_t space = H5Screate_simple(1, dims, nullptr);
+            hid_t dataset = space >= 0
+                ? H5Dcreate(masterFile_, name, H5T_STD_I64LE, space,
+                    H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT)
+                : -1;
+            if (dataset < 0 || H5Dwrite(dataset, H5T_NATIVE_LLONG, H5S_ALL,
+                H5S_ALL, H5P_DEFAULT, values.data()) < 0)
+            {
+                if (dataset >= 0) H5Dclose(dataset);
+                if (space >= 0) H5Sclose(space);
+                FatalErrorInFunction << "Cannot write mesh connectivity: " << name
+                    << Foam::exit(Foam::FatalError);
+            }
+            H5Dclose(dataset);
+            H5Sclose(space);
+        };
+        writeMeshLabels("/native_owner", mesh_.owner());
+        writeMeshLabels("/native_neighbour", mesh_.neighbour());
+    }
 
     // --- Write boundary face centers and patch names ---
     const Foam::polyBoundaryMesh& boundaryMesh = mesh_.boundaryMesh();
@@ -521,6 +571,74 @@ void DataSampler::writeFieldData
 
     if (!selectedFields_.empty())
     {
+        std::vector<int> sampledCells;
+        if (sampleCellCount_ > 0)
+        {
+            std::unordered_set<int> chosen;
+            chosen.reserve(static_cast<std::size_t>(sampleCellCount_) * 2);
+            for (int candidate = nCells - sampleCellCount_; candidate < nCells; ++candidate)
+            {
+                std::uniform_int_distribution<int> distribution(0, candidate);
+                if (!chosen.insert(distribution(sampleCellRng_)).second)
+                {
+                    chosen.insert(candidate);
+                }
+            }
+            sampledCells.assign(chosen.begin(), chosen.end());
+            std::sort(sampledCells.begin(), sampledCells.end());
+            const hsize_t dims[] = {static_cast<hsize_t>(sampledCells.size())};
+            hid_t space = H5Screate_simple(1, dims, nullptr);
+            hid_t dataset = space >= 0
+                ? H5Dcreate(group_id, "cell_indices", H5T_STD_I32LE, space,
+                    H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT)
+                : -1;
+            if (dataset < 0 || H5Dwrite(dataset, H5T_NATIVE_INT, H5S_ALL,
+                H5S_ALL, H5P_DEFAULT, sampledCells.data()) < 0)
+            {
+                if (dataset >= 0) H5Dclose(dataset);
+                if (space >= 0) H5Sclose(space);
+                FatalErrorInFunction << "Cannot write sampled cell indices."
+                    << exit(FatalError);
+            }
+            H5Dclose(dataset);
+            H5Sclose(space);
+
+            double volume = 0, ddpIntegral = 0, dpPrevIntegral = 0;
+            const Foam::scalarField& cellVolumes = mesh_.V();
+            const Foam::scalarField& dpPrevValues = dpPrev_.internalField();
+            forAll(cellVolumes, celli)
+            {
+                volume += cellVolumes[celli];
+                ddpIntegral += cellVolumes[celli] * pvals[celli];
+                dpPrevIntegral += cellVolumes[celli] * dpPrevValues[celli];
+            }
+            if (!std::isfinite(volume) || volume <= 0
+                || !std::isfinite(ddpIntegral) || !std::isfinite(dpPrevIntegral))
+            {
+                FatalErrorInFunction << "Invalid sampled pressure means or mesh volume."
+                    << exit(FatalError);
+            }
+            const double means[] = {ddpIntegral / volume, dpPrevIntegral / volume};
+            const char* names[] = {"ddpVolumeMean", "dpPrevVolumeMean"};
+            for (int i = 0; i < 2; ++i)
+            {
+                hid_t attributeSpace = H5Screate(H5S_SCALAR);
+                hid_t attribute = attributeSpace >= 0
+                    ? H5Acreate(group_id, names[i], H5T_IEEE_F64LE,
+                        attributeSpace, H5P_DEFAULT, H5P_DEFAULT)
+                    : -1;
+                if (attribute < 0 || H5Awrite(attribute, H5T_NATIVE_DOUBLE, &means[i]) < 0)
+                {
+                    if (attribute >= 0) H5Aclose(attribute);
+                    if (attributeSpace >= 0) H5Sclose(attributeSpace);
+                    FatalErrorInFunction << "Cannot write sampled pressure mean " << names[i]
+                        << exit(FatalError);
+                }
+                H5Aclose(attribute);
+                H5Sclose(attributeSpace);
+            }
+        }
+        const int rowCount = sampledCells.empty() ? nCells : sampledCells.size();
         auto writeRawField = [&](const std::string& name, int rank, hsize_t* dims,
                                  const double* values)
         {
@@ -529,38 +647,66 @@ void DataSampler::writeFieldData
                 return;
             }
             hid_t space = H5Screate_simple(rank, dims, nullptr);
+            hid_t properties = H5P_DEFAULT;
+            if (!sampledCells.empty())
+            {
+                properties = H5Pcreate(H5P_DATASET_CREATE);
+                hsize_t chunk[] = {dims[0], rank == 2 ? dims[1] : 1};
+                if (properties < 0 || H5Pset_chunk(properties, rank, chunk) < 0
+                    || H5Pset_shuffle(properties) < 0 || H5Pset_deflate(properties, 1) < 0)
+                {
+                    if (properties >= 0) H5Pclose(properties);
+                    if (space >= 0) H5Sclose(space);
+                    FatalErrorInFunction << "Cannot configure sampled dataset compression."
+                        << exit(FatalError);
+                }
+            }
             hid_t dataset = space >= 0
                 ? H5Dcreate(group_id, name.c_str(), H5T_IEEE_F64LE, space,
-                    H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT)
+                    H5P_DEFAULT, properties, H5P_DEFAULT)
                 : -1;
             if (dataset < 0 || H5Dwrite(dataset, H5T_NATIVE_DOUBLE, H5S_ALL,
                 H5S_ALL, H5P_DEFAULT, values) < 0)
             {
                 if (dataset >= 0) H5Dclose(dataset);
+                if (properties != H5P_DEFAULT) H5Pclose(properties);
                 if (space >= 0) H5Sclose(space);
                 FatalErrorInFunction
                     << "Failed writing selected HDF5 field '" << name << "'."
                     << exit(FatalError);
             }
             H5Dclose(dataset);
+            if (properties != H5P_DEFAULT) H5Pclose(properties);
             H5Sclose(space);
         };
         auto writeScalar = [&](const std::string& name, const Foam::scalarField& values)
         {
-            const hsize_t dims[] = {static_cast<hsize_t>(values.size())};
-            writeRawField(name, 1, const_cast<hsize_t*>(dims), values.begin());
+            if (!selectedFields_.count(name)) return;
+            hsize_t dims[] = {static_cast<hsize_t>(rowCount)};
+            if (sampledCells.empty())
+            {
+                writeRawField(name, 1, dims, values.begin());
+                return;
+            }
+            std::vector<double> packed(rowCount);
+            for (int row = 0; row < rowCount; ++row)
+            {
+                packed[row] = values[sampledCells[row]];
+            }
+            writeRawField(name, 1, dims, packed.data());
         };
         auto writeVector = [&](const std::string& name, const Foam::vectorField& values)
         {
             if (!selectedFields_.count(name)) return;
-            std::vector<double> packed(3*values.size());
-            forAll(values, celli)
+            std::vector<double> packed(3*rowCount);
+            for (int row = 0; row < rowCount; ++row)
             {
-                packed[3*celli] = values[celli].x();
-                packed[3*celli + 1] = values[celli].y();
-                packed[3*celli + 2] = values[celli].z();
+                const int celli = sampledCells.empty() ? row : sampledCells[row];
+                packed[3*row] = values[celli].x();
+                packed[3*row + 1] = values[celli].y();
+                packed[3*row + 2] = values[celli].z();
             }
-            const hsize_t dims[] = {static_cast<hsize_t>(values.size()), 3};
+            const hsize_t dims[] = {static_cast<hsize_t>(rowCount), 3};
             writeRawField(name, 2, const_cast<hsize_t*>(dims), packed.data());
         };
         auto writeVectorDifference = [&](const std::string& name,
@@ -568,15 +714,16 @@ void DataSampler::writeFieldData
                                          const Foam::vectorField& previous)
         {
             if (!selectedFields_.count(name)) return;
-            std::vector<double> packed(3*current.size());
-            forAll(current, celli)
+            std::vector<double> packed(3*rowCount);
+            for (int row = 0; row < rowCount; ++row)
             {
+                const int celli = sampledCells.empty() ? row : sampledCells[row];
                 const Foam::vector difference = current[celli] - previous[celli];
-                packed[3*celli] = difference.x();
-                packed[3*celli + 1] = difference.y();
-                packed[3*celli + 2] = difference.z();
+                packed[3*row] = difference.x();
+                packed[3*row + 1] = difference.y();
+                packed[3*row + 2] = difference.z();
             }
-            const hsize_t dims[] = {static_cast<hsize_t>(current.size()), 3};
+            const hsize_t dims[] = {static_cast<hsize_t>(rowCount), 3};
             writeRawField(name, 2, const_cast<hsize_t*>(dims), packed.data());
         };
 
@@ -1173,6 +1320,13 @@ int DataSampler::update()
 
     if (shouldRetrain())
     {
+        if (sampleCellCount_ > 0)
+        {
+            FatalErrorInFunction
+                << "Sampled capture is for offline training only; increase burstSteps "
+                << "so in-run training is not triggered."
+                << exit(FatalError);
+        }
         Foam::Info<< "  [DataSampler] RETRAIN TRIGGERED: " << samplesSinceRetrain_ 
                   << " samples collected (threshold: " << retrainInterval_ << ")" << Foam::nl;
         

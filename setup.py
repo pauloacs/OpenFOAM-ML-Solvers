@@ -7,7 +7,9 @@ classic_packages = find_packages(
 auto_packages = find_packages(
     where='auto/packages',
     include=('pressure_SM_gridded_shift', 'pressure_SM_gridded_shift.*',
-             'pressure_SM_mesh_graph', 'pressure_SM_mesh_graph.*'),
+             'pressure_SM_mesh_graph', 'pressure_SM_mesh_graph.*',
+             'pressure_SM_pointwise_nn', 'pressure_SM_pointwise_nn.*',
+             'pressure_SM_patchwise', 'pressure_SM_patchwise.*'),
 )
 
 setup(
@@ -19,6 +21,8 @@ setup(
         'pressure_SM_delta_delta': 'classical/packages/pressure_SM_delta_delta',
         'pressure_SM_gridded_shift': 'auto/packages/pressure_SM_gridded_shift',
         'pressure_SM_mesh_graph': 'auto/packages/pressure_SM_mesh_graph',
+        'pressure_SM_pointwise_nn': 'auto/packages/pressure_SM_pointwise_nn',
+        'pressure_SM_patchwise': 'auto/packages/pressure_SM_patchwise',
     },
     entry_points={
         'console_scripts': [
@@ -37,5 +41,9 @@ setup(
         'numpy',
         'tensorflow'
     ],
-    extras_require={'mesh_graph': ['foamlib>=1.7.8,<2', 'scipy', 'numpy<2', 'matplotlib']},
+    extras_require={
+        'mesh_graph': ['foamlib>=1.7.8,<2', 'scipy', 'numpy<2', 'matplotlib'],
+        'pointwise_nn': ['foamlib>=1.7.8,<2', 'scipy', 'h5py', 'scikit-learn', 'mpi4py'],
+        'patchwise': ['foamlib>=1.7.8,<2', 'scipy', 'h5py', 'scikit-learn', 'mpi4py'],
+    },
 )

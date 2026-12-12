@@ -1,0 +1,37 @@
+name: Surrogate Tests
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+      - 'topic/**'
+
+jobs:
+  surrogate-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build test image
+        run: docker build . --file Dockerfile --tag dlpisofoam-surrogate-tests
+
+      - name: Run surrogate unit tests
+        run: >-
+          docker run --rm dlpisofoam-surrogate-tests bash -lc
+          'export PYTHONPATH=/home/repo/auto/packages;
+          /opt/conda/envs/python311_solver/bin/python -m unittest discover
+          -s /home/repo/auto/packages/pressure_SM_pointwise_nn/_3D/tests -p "test_*.py";
+          /opt/conda/envs/python311_solver/bin/python -m unittest discover
+          -s /home/repo/auto/packages/pressure_SM_patchwise/_3D/tests -p "test_*.py"'
+
+      - name: Run patchwise OpenFOAM smoke test
+        run: >-
+          docker run --rm dlpisofoam-surrogate-tests bash -lc
+          'source /usr/lib/openfoam/openfoam2512/etc/bashrc;
+          export PATH=/opt/conda/envs/python311_solver/bin:$PATH;
+          export LD_LIBRARY_PATH=/opt/conda/envs/python311_solver/lib:$LD_LIBRARY_PATH;
+          bash /home/repo/tests/openfoam-patchwise.sh /home/repo DLpimpleFoam_auto'
