@@ -161,13 +161,23 @@ with `training_backend = 'pointwise_nn'`; see
 for all options. It requires a serial case, an incompressible solver and
 `constant/polyMesh` in the case directory.
 
-Training uses the last `--validation-frames` + `--diagnostic-frames` sampled
-frames (default 10 + 10) for blend-weight fitting and holdout metrics, and
-writes `model.npz` and `model.json`. The model is frozen between updates;
-`train_update.py` refits from all captured frames. For the same data, model
-files and settings, its fit and inference are bit-identical to the v2512
-study's frozen-benchmark code. This is a code-equivalence check, not a new
-accuracy or speedup result.
+Training is an offline command that uses the last `--validation-frames` +
+`--diagnostic-frames` sampled frames (default 10 + 10) for blend-weight fitting
+and holdout metrics, and writes `model.npz` and `model.json`. Use
+`python -m pressure_SM_pointwise_nn._3D.training --data-file ML_data/data.h5`
+from the solver environment, for example:
+
+```bash
+python -m pressure_SM_pointwise_nn._3D.training \
+  --data-file ML_data/data.h5 --output model.npz
+```
+
+The model is then loaded with `train = False`.
+The built-in solver trainer rejects sampled captures, while full-field captures
+do not include the sampled-cell metadata required by this trainer; do not set
+`train = True` for this backend. For the same data, model files and settings,
+its fit and inference are bit-identical to the v2512 study's frozen-benchmark
+code. This is a code-equivalence check, not a new accuracy or speedup result.
 
 ## Patchwise Surrogates
 

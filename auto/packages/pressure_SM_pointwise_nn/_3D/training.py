@@ -34,18 +34,20 @@ def sample_names(data, first_frame):
     return [f'sample_{frame}' for frame in frames if frame >= first_frame]
 
 
-def read_samples(data, names, draws, seed=SEED):
+def read_samples(data, names, draws, seed=SEED, return_lengths=False):
     volumes = data['cell_volumes'][:].reshape(-1)
     if not np.isfinite(volumes).all() or np.any(volumes <= 0):
         raise ValueError('Invalid cell volumes.')
-    features, targets = [], []
+    features, targets, lengths = [], [], []
     for name in names:
         x, y = read_frame(data, name, volumes)
         rng = np.random.default_rng(seed + int(name.split('_')[1]))
         indices = rng.choice(len(x), min(draws, len(x)), replace=False)
         features.append(x[indices])
         targets.append(y[indices])
-    return np.concatenate(features), np.concatenate(targets)
+        lengths.append(len(indices))
+    result = np.concatenate(features), np.concatenate(targets)
+    return (*result, lengths) if return_lengths else result
 
 
 def train_model(train_x, train_y, valid_x, valid_y, test_x, test_y, width=32, depth=2,
@@ -131,9 +133,10 @@ def main(argv=None):
             raise ValueError(f'Need more than {held_out} sampled frames; found {len(names)}.')
         mesh_hash = hashlib.sha256(np.ascontiguousarray(
             data['coordinates'][:], dtype=np.float64).tobytes()).hexdigest()
-        x, y = read_samples(data, names, args.draws)
-    fit_end = (len(names) - held_out) * args.draws
-    val_end = fit_end + args.validation_frames * args.draws
+        x, y, lengths = read_samples(data, names, args.draws, return_lengths=True)
+    fit_frames = len(names) - held_out
+    fit_end = sum(lengths[:fit_frames])
+    val_end = fit_end + sum(lengths[fit_frames:fit_frames + args.validation_frames])
     model, epoch, ratios = fit_model(x, y, fit_end, val_end, mesh_hash, args.width, args.depth)
     np.savez(args.output, **model)
     args.output.with_suffix('.json').write_text(json.dumps(dict(

@@ -167,6 +167,19 @@ class TrainingTests(unittest.TestCase):
                 training.main(['--data-file', str(path), '--output', str(Path(directory) / 'm.npz'),
                                '--first-frame', '1', '--validation-frames', '2', '--diagnostic-frames', '2'])
 
+    def test_frame_split_uses_actual_sample_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'data.h5'
+            self.write_capture(path, frames=6, cells=3)
+            with h5py.File(path, 'r') as data:
+                names = training.sample_names(data, 1)
+                x, _, lengths = training.read_samples(data, names, draws=4,
+                                                      return_lengths=True)
+            self.assertEqual(lengths, [3] * 6)
+            fit_end = sum(lengths[:2])
+            val_end = fit_end + sum(lengths[2:4])
+            self.assertEqual((fit_end, val_end, len(x)), (6, 12, 18))
+
 
 if __name__ == '__main__':
     unittest.main()
