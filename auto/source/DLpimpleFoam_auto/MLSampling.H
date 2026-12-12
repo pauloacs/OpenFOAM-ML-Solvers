@@ -2,6 +2,7 @@
 #define MLSampling_H
 
 #include "fvCFD.H"
+#include <random>
 #include <set>
 #include <string>
 #include <hdf5.h>
@@ -18,6 +19,7 @@ class DataSampler
     int retrainInterval_;
     int windowFrames_;
     int waitBeforeResampling_;
+    int sampleCellCount_;
 
     // --- State ---
     int timeStep_;
@@ -28,6 +30,7 @@ class DataSampler
     bool coordinatesWritten_;
     hid_t masterFile_;
     std::set<std::string> selectedFields_;
+    std::mt19937 sampleCellRng_;
 
     // --- References ---
     const Foam::fvMesh& mesh_;
@@ -121,7 +124,9 @@ public:
         int retrainInterval = 20,
         int windowFrames = 30,
         int waitBeforeResampling = 0,
-        const std::set<std::string>& selectedFields = std::set<std::string>()
+        const std::set<std::string>& selectedFields = std::set<std::string>(),
+        int sampleCellCount = 0,
+        unsigned int sampleCellSeed = 1284
     );
 
     ~DataSampler();

@@ -15,6 +15,10 @@ if backend == 'mesh_graph':
     from pressure_SM_mesh_graph._3D.training import main
     if __name__ == '__main__':
         main(sys.argv[1:] + ['--resume'])
+elif backend == 'pointwise_nn':
+    from pressure_SM_pointwise_nn._3D.training import main
+    if __name__ == '__main__':
+        main(sys.argv[1:])
 elif backend == 'lattice':
     from pressure_SM_gridded_shift._3D.auto_CFD.train_update import add_new_features_and_train
     if __name__ == '__main__':

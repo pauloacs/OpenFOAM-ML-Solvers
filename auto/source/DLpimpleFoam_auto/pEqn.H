@@ -47,6 +47,38 @@ while (pimple.correctNonOrthogonal())
 
     pEqn.setReference(pRefCell, pRefValue);
 
+    if (surrogateActive && smPisoPressureGuess != "off"
+        && counter == 0 && smFirstPressureResidual == GREAT)
+    {
+        if (smPisoGuessAudit)
+        {
+            Info<< "[SM PISO GUESS AUDIT] originalResidual="
+                << gSumMag(pEqn.residual()()) << nl;
+        }
+        if (smPisoGuessProject)
+        {
+            // Line search on the unchanged assembled system; no additional solve.
+            p.primitiveFieldRef() = pExtrap.primitiveField();
+            const scalarField baseResidual(pEqn.residual()());
+            p.primitiveFieldRef() = pSM.primitiveField();
+            const scalarField residualChange(pEqn.residual()() - baseResidual);
+            const scalar energy = gSumSqr(residualChange);
+            const scalar gain = energy > VSMALL
+                ? min(max(-gSumProd(baseResidual, residualChange)/energy, scalar(0)), scalar(1))
+                : 0;
+            p.primitiveFieldRef() = pExtrap.primitiveField()
+                + gain*(pSM.primitiveField() - pExtrap.primitiveField());
+            Info<< "[SM PISO GUESS PROJECT] gain=" << gain << nl;
+        }
+        else if (smPisoPressureGuess != "previous")
+        {
+            const volScalarField& guess =
+                smPisoPressureGuess == "neural" ? pSM : pExtrap;
+            p.primitiveFieldRef() = guess.primitiveField();
+        }
+        Info<< "[SM PISO GUESS] mode=" << smPisoPressureGuess << nl;
+    }
+
     if (smDiagnosticsActiveThisStep && !smOperatorDiagnosticsDoneThisStep)
     {
         const scalar diagnosticVolume = gSum(mesh.V());

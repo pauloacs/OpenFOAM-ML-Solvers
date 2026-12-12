@@ -41,6 +41,7 @@ dataset*.hdf5
 **/log.*;
 
 # Generated comparison/diagnostic output
+/.v2512-experiment/
 **/all_log_comparison/
 **/log_comparison_*/
 **/full_resolution_comparison/

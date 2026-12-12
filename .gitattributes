@@ -2,3 +2,7 @@ entrypoint_311.sh text eol=lf
 prep_env311.sh text eol=lf
 tests/docker-smoke.sh text eol=lf
 tests/openfoam-integration.sh text eol=lf
+tests/openfoam-previous-pressure.sh text eol=lf
+tests/openfoam-sampled-capture.sh text eol=lf
+tests/openfoam-inference-timing.sh text eol=lf
+tests/openfoam-patchwise.sh text eol=lf
